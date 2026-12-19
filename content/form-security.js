@@ -329,22 +329,44 @@ function analyzeFormSecurity() {
     // =========================================
     // 6. FORM METHOD
     // =========================================
-    const sensitiveGetItems = [];
-    forms.forEach((form, idx) => {
-        const method = (form.getAttribute("method") || "GET").toUpperCase();
+    const sensitiveGetPasswordItems = [];
+    const sensitiveGetEmailItems = [];
+    forms.forEach((form) => {
+        const rawMethod = form.getAttribute("method");
+        const method = (rawMethod || "GET").toUpperCase();
 
         if (method === "GET") {
-            const hasSensitiveField = form.querySelector('input[type="password"], input[type="email"]');
-            if (hasSensitiveField) {
-                if (sensitiveGetItems.length < 15) {
-                    const action = form.getAttribute("action") || "(current page)";
-                    const domPath = getFormDomPath(form);
-                    sensitiveGetItems.push({
-                        title: `GET Form with Sensitive Input #${sensitiveGetItems.length + 1}`,
-                        location: `<form method="GET" action="${action}">`,
+            const passwordInput = form.querySelector('input[type="password"]');
+            const emailInput = form.querySelector('input[type="email"]');
+            const action = form.getAttribute("action") || "(current page)";
+            const domPath = getFormDomPath(form);
+
+            if (passwordInput) {
+                if (sensitiveGetPasswordItems.length < 15) {
+                    sensitiveGetPasswordItems.push({
+                        title: `GET Form with Password Input #${sensitiveGetPasswordItems.length + 1}`,
+                        location: `<form method="${rawMethod ? rawMethod.toUpperCase() : "GET (default)"}" action="${action}">`,
                         preview: `Method: GET | Action: ${action}`,
-                        type: "Sensitive GET Method",
-                        detail: `Contains sensitive field: <input type="${hasSensitiveField.type}">`,
+                        type: "Password in GET Form",
+                        detail: `Contains password field: <input type="password">`,
+                        pageUrl: currentPageUrl,
+                        fileName: `Inline in HTML (${docFile})`,
+                        sourceUrl: currentPageUrl,
+                        sourceType: "Page Document",
+                        domPath: domPath
+                    });
+                }
+            } else if (emailInput) {
+                // Email-only forms without explicit method="GET" are commonly SPA (React/Nuxt/Vue) JS-handled forms
+                if (sensitiveGetEmailItems.length < 15) {
+                    sensitiveGetEmailItems.push({
+                        title: `Email Form Without POST Method #${sensitiveGetEmailItems.length + 1}`,
+                        location: `<form method="${rawMethod ? rawMethod.toUpperCase() : "GET (default)"}" action="${action}">`,
+                        preview: `Method: ${rawMethod ? "GET" : "default (GET)"} | Action: ${action}`,
+                        type: "Email in GET/Default Form",
+                        detail: rawMethod
+                            ? "Explicit GET method with email input — verify email is not sent in URL query string."
+                            : "No explicit method attribute (common for SPA/JS newsletter forms) — verify submission uses fetch/POST.",
                         pageUrl: currentPageUrl,
                         fileName: `Inline in HTML (${docFile})`,
                         sourceUrl: currentPageUrl,
@@ -356,17 +378,32 @@ function analyzeFormSecurity() {
         }
     });
 
-    if (sensitiveGetItems.length > 0) {
+    if (sensitiveGetPasswordItems.length > 0) {
         findings.push({
             category: "FORM",
             type: "SENSITIVE_GET_FORM",
             severity: "HIGH",
-            reason: "Sensitive input detected in a GET form; submitted data may appear in the URL",
+            reason: "Password input detected in a GET form; credentials may appear in the URL",
             details: {
-                title: "Sensitive Input in GET Form Detected",
-                items: sensitiveGetItems,
-                riskExplanation: "Forms using the GET method append submitted values (passwords, tokens, or emails) directly into the URL query string. This causes credentials to be stored in plain text in browser history, server logs, web proxies, and referrer headers.",
-                solution: "1. Change the form method from 'GET' to 'POST' (method='POST').\n2. Ensure the endpoint processes authentication and sensitive data strictly over HTTPS.\n3. Clear any sensitive parameters from server access logs and browser history."
+                title: "Password Input in GET Form Detected",
+                items: sensitiveGetPasswordItems,
+                riskExplanation: "Forms using the GET method append submitted passwords directly into the URL query string, exposing credentials in browser history, server logs, proxies, and Referer headers.",
+                solution: "1. Change the form method from 'GET' to 'POST' (method='POST').\n2. Ensure the endpoint processes authentication strictly over HTTPS.\n3. Clear any exposed parameters from server access logs."
+            }
+        });
+    }
+
+    if (sensitiveGetEmailItems.length > 0) {
+        findings.push({
+            category: "FORM",
+            type: "EMAIL_GET_FORM",
+            severity: "LOW",
+            reason: "Email input in a GET/default form (verify JS or POST submission)",
+            details: {
+                title: "Email Input in GET/Default Form",
+                items: sensitiveGetEmailItems,
+                riskExplanation: "If this form submits natively via GET (instead of JavaScript fetch POST), the email address will appear in the URL query string and server logs. Modern SPA sites (React/Nuxt/Vue) frequently omit method='POST' when intercepting submissions in JS.",
+                solution: "Add method='POST' explicitly on the <form> element or verify in DevTools Network tab that submissions use POST."
             }
         });
     }

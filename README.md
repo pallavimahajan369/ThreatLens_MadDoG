@@ -2,18 +2,17 @@
 
 # 🛡️ ThreatLens
 
-### Ocular Threat Investigation, Client-Side SOC/SIEM & Ethical Security Suite
+### Ocular Web Security, Real-Time Risk Alerts & Privacy-First Recon Extension
 
-**A 100% Standalone, Privacy-First Browser Extension for Ethical Hackers, Pentesters & Web Security Engineers.**
+**A Standalone, Low-Noise Browser Extension for Security Researchers, Developers & Everyday Users.**
 
 [![Chrome Extension](https://img.shields.io/badge/Chrome-Manifest_V3-4285F4?style=for-the-badge&logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3)
 [![JavaScript](https://img.shields.io/badge/JavaScript-ES6+-F7DF1E?style=for-the-badge&logo=javascript&logoColor=black)](https://developer.mozilla.org/en-US/docs/Web/JavaScript)
-[![MITRE ATT&CK](https://img.shields.io/badge/MITRE_ATT%26CK-Enterprise_Aligned-FF4B4B?style=for-the-badge)](https://attack.mitre.org/)
-[![SIEM Ready](https://img.shields.io/badge/SIEM-CEF_%7C_JSONL_%7C_Syslog-00D4FF?style=for-the-badge)](#-client-side-soc--siem-intelligence-console)
-[![Privacy First](https://img.shields.io/badge/Privacy-100%25_Local_Sandbox-39FF88?style=for-the-badge&logo=shield&logoColor=black)](#-privacy-by-design)
+[![Gemini AI](https://img.shields.io/badge/Gemini_AI-BYOK_Optional-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white)](#-optional-google-gemini-ai-analysis-byok)
+[![Privacy First](https://img.shields.io/badge/Privacy-100%25_Local_First-39FF88?style=for-the-badge&logo=shield&logoColor=black)](#-privacy-by-design)
 [![Zero Backend](https://img.shields.io/badge/Backend-Zero_Server_Needed-blueviolet?style=for-the-badge)](#-architecture)
 
-*Passive vulnerability scanning. Attack surface mapping. Client-side SIEM correlation. Audit-grade pentest reports. Zero servers needed.*
+*Live HTTP header & cookie audits. Real-time risk badges & alerts. Secret leak detection. Optional Gemini AI false-positive triage. Clean Markdown & PDF reports.*
 
 </div>
 
@@ -21,9 +20,9 @@
 
 ## 🔍 Overview
 
-**ThreatLens** is an advanced browser security extension engineered for real-time client-side threat assessment, passive ethical hacking reconnaissance, and browser environment auditing.
+**ThreatLens** is a Chrome (Manifest V3) browser security extension built for passive client-side vulnerability assessment, reconnaissance, HTTP security header auditing, and browser extension privilege review.
 
-Operating strictly within the browser's sandboxed execution environment, ThreatLens eliminates the need for external backend servers, command-line proxies, or subscription cloud scanners. Every vulnerability rule check, technology fingerprint, attack surface evaluation, and multi-stage SIEM correlation executes **100% locally** on your machine.
+It runs **100% locally inside your browser** with zero backend servers. Unlike noisy scanners that flag every normal script or iframe as a threat, ThreatLens cleanly separates **real security issues** from **informational page inventory**, and supports optional **Bring-Your-Own-Key (BYOK) Google Gemini AI** for deep analysis and false-positive triage — never substituting fake hardcoded summaries when no AI key is configured.
 
 ---
 
@@ -31,24 +30,25 @@ Operating strictly within the browser's sandboxed execution environment, ThreatL
 
 | Capability | Technical Details |
 |---|---|
-| 🎯 **OWASP Top 10 & CVE Engine** | Dynamic signature matching for SQL Injection (Error & Blind), Command Injection, Local File Inclusion / Path Traversal, Unrestricted File Upload, Reflected/Stored/DOM XSS, CSRF, and Open HTTP Redirects. |
-| 🛡️ **Real-World CVE Signatures** | Preloaded detection rules for critical real-world vulnerabilities such as **CVE-2024-4577** (PHP-CGI Argument Injection / RCE) and **CVE-2020-11022** (jQuery DOM XSS). |
-| 📊 **CVSS v3.1 Scoring & Fixes** | Standardized CVSS v3.1 severity metrics (Base Score & Vector String) paired with remediation code snippets and ethical non-destructive verification guides. |
-| 🕵️ **Ethical Reconnaissance Suite** | Passive technology stack identification (PHP, Apache, Nginx, Node.js, Express, Django, jQuery), internal API routes discovery, hidden input inspection, sensitive HTML comments, and header/cookie hygiene audits. |
-| 🚨 **Client-Side SOC & SIEM Console** | Real-time event feed normalized with standard attributes, automatic **MITRE ATT&CK®** Enterprise Matrix mapping, and multi-stage heuristic incident correlation. |
-| 📥 **Standard SIEM Log Exporters** | 1-Click export to industry-standard logging formats: **CEF** (Micro Focus ArcSight / Splunk), **JSONL** (Elasticsearch / ELK Stack), and **RFC-5424 Syslog**. |
-| 📑 **Audit-Grade Pentest Reports** | Instant generation and download of comprehensive Markdown (`.md`) pentest reports containing executive verdicts, attack surface profiles, CVE evidence, and technical fixes. |
-| 🔒 **Stealth & Silent Inspection** | Zero console noise or verbose logs emitted on inspected webpages, preventing anti-extension detection or fingerprinting by hostile target scripts. |
-| 🧩 **Extension Security Audit** | Passive inspection of all installed browser extensions, assessing privilege risks against broad permissions (`<all_urls>`, `cookies`, `webRequest`, `nativeMessaging`). |
+| 🎯 **OWASP Top 10 & CVE Engine** | Passive signature checks for SQL Injection, Command Injection, Path Traversal / LFI, File Upload, Reflected/Stored/DOM XSS, CSRF, Open Redirects, and real-world CVEs (e.g., **CVE-2024-4577**, **CVE-2020-11022**). |
+| 🧹 **Zero-Noise Risk Scoring** | Cleanly separates real security risks from harmless page inventory (external/inline scripts, resources, empty/verified hidden iframes, public emails, SPA/newsletter email forms, Next.js hydration blocks). |
+| 🔔 **Instant Visual Risk Alerts** | **Pinned:** Per-tab toolbar badge (`✓` green SAFE, `!` amber MEDIUM, blinking red `!` HIGH, fast-blinking `!!` CRITICAL) with hover tooltip. **Unpinned:** Subtle Shadow DOM pulsing alert pill on `HIGH`/`CRITICAL` pages only. |
+| 🛡️ **Live HTTP Security Headers & Cookies** | Captures real response headers via `webRequest.onHeadersReceived` (`CSP`, `HSTS`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `Server`/`X-Powered-By` banners) and lists exact session/auth-like cookie names missing `HttpOnly` (values never exposed). |
+| 🔑 **Hardcoded Secret Leak Scanner** | Detects high-confidence leaked secrets in inline `<script>` blocks (Stripe live keys, GitHub PATs, Slack tokens, AWS keys, OpenAI keys, private key blocks) with automatic `[REDACTED]` masking. |
+| 🕵️ **Recon & Attack Surface Suite** | Passive tech stack fingerprinting (`React`, `Next.js`, `Nuxt.js`, `Cloudflare`, `jQuery`, etc.), internal API route discovery, hidden form parameters, and CSP mitigation parsing (`Strict Nonce/Hash`, `unsafe-inline`, `unsafe-eval`). |
+| 📊 **CVSS v3.1 & Verification Guides** | Standardized CVSS v3.1 Base Scores, Vector Strings, remediation snippets, and safe ethical verification steps inside finding detail modals. |
+| ✦ **Optional Gemini AI (BYOK)** | Real Google Gemini AI analysis only — no fake local fallback. Feeds sanitized findings, header statuses, exact cookie names, and tech stack to Gemini for executive summaries, kill-chain reasoning, code fixes, and **autonomous false-positive triage** (automatically removes confirmed false positives and recalculates risk). |
+| 📑 **Clean Report Exports** | One-row export bar with **`Export Report (.md)`** (full audit report separating Actionable Issues from Page Inventory, enriched with real Gemini AI output when run) and **`Export PDF`** (CSP-safe print-ready HTML report). Individual finding cards also include **`Copy PoC`** for HackerOne/Bugcrowd format. |
+| 🧩 **Extension Privilege Audit** | Reviews installed Chrome extensions and flags high-impact permissions (`cookies`, `webRequest`, `scripting`, broad host access). |
 
 ---
 
 ## 🔒 Privacy by Design
 
-- **100% Client-Side Sandboxed**: Scanning algorithms execute strictly within your local Chrome process.
-- **Zero Cloud Leakage**: No browsing history, DOM trees, credentials, or session cookies are ever uploaded to any third-party server.
-- **Built-in Redaction Shield**: Sensitive session tokens (`PHPSESSID`, `JSESSIONID`), HTTP Basic Auth credentials, JWT tokens, and sensitive query parameters are masked locally before presentation.
-- **Self-Contained**: No Node.js daemon, Python server, or localhost backend process required.
+- **100% Local-First Scanning**: All DOM, form, header, cookie, secret, and extension checks run strictly inside your browser.
+- **Zero Fake Cloud / Zero Hidden Server**: ThreatLens has no backend server.
+- **Strict BYOK AI**: Your personal Google Gemini API key is stored locally in `chrome.storage.local` and is only sent directly to Google's Gemini endpoint (`generativelanguage.googleapis.com`) when you click **✦ Analyze with AI**.
+- **Built-in Sanitizer & Redaction**: URLs, tokens, JWTs, cookies, emails, and matched secret previews are stripped/redacted (`[REDACTED]`) before display or AI analysis. Raw cookie values are never sent to AI.
 
 ---
 
@@ -57,35 +57,30 @@ Operating strictly within the browser's sandboxed execution environment, ThreatL
 ```text
                                 Chrome Browser
                                       │
-            ┌─────────────────────────┴─────────────────────────┐
-            ▼                                                   ▼
- ┌──────────────────────┐                           ┌──────────────────────┐
- │   ThreatLens Popup   │                           │    Full Dashboard    │
- │ (Quick Risk Verdict) │                           │  (Auditor & SIEM UI) │
- └──────────────────────┘                           └──────────────────────┘
-            │                                                   │
-            └─────────────────────────┬─────────────────────────┘
-                                      │
+          ┌───────────────────────────┼───────────────────────────┐
+          ▼                           ▼                           ▼
+ ┌──────────────────┐      ┌──────────────────────┐     ┌──────────────────┐
+ │ ThreatLens Popup │      │    Full Dashboard    │     │  In-Page Alert   │
+ │  (Quick Verdict) │      │ (Recon, Headers, AI) │     │ (HIGH/CRIT Only) │
+ └──────────────────┘      └──────────────────────┘     └──────────────────┘
+          │                           │                           │
+          └───────────────────────────┼───────────────────────────┘
                                       ▼
-                       ┌─────────────────────────────┐
-                       │  Background Service Worker  │
-                       │   - Threat Orchestrator     │
-                       │   - Local Deep Synthesizer  │
-                       └─────────────────────────────┘
+                     ┌─────────────────────────────────┐
+                     │    Background Service Worker    │
+                     │ - Live HTTP Header Capture      │
+                     │ - Toolbar Badge & Blink Alerts  │
+                     │ - Extension Permission Audit    │
+                     │ - Optional Gemini AI (BYOK)     │
+                     └─────────────────────────────────┘
                                       │
                                       ▼
  ┌────────────────────────────────────────────────────────────────────────┐
  │                    Content Security Engine (In-Memory)                 │
  │                                                                        │
- │  ┌──────────────────────┐  ┌──────────────────────┐  ┌──────────────┐  │
- │  │ cve-registry.js      │  │ security-auditor.js  │  │ siem-engine  │  │
- │  │ 23+ CVE/OWASP Rules  │  │ Tech Profiler, Recon │  │ MITRE ATT&CK │  │
- │  │ CVSS v3.1 Calculators│  │ Cookie Hygiene Audit │  │ Multi-Stage  │  │
- │  └──────────────────────┘  └──────────────────────┘  └──────────────┘  │
- │  ┌──────────────────────┐  ┌──────────────────────┐  ┌──────────────┐  │
- │  │ web-vulnerability    │  │ dom / form / script  │  │ ai-sanitizer │  │
- │  │ Heuristic Evaluator  │  │ DOM & Network Audits │  │ Data Masking │  │
- │  └──────────────────────┘  └──────────────────────┘  └──────────────┘  │
+ │  cve-registry.js              security-auditor.js    ai-sanitizer.js   │
+ │  web-vulnerability-security   sensitive-data-sec     risk-engine.js    │
+ │  dom / form / script-iframe   phishing / prompt-inj  url-security.js   │
  └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -95,35 +90,34 @@ Operating strictly within the browser's sandboxed execution environment, ThreatL
 
 ```text
 ThreatLens_MadDoG/
-├── manifest.json                 # Chrome Manifest V3 configuration
-├── README.md                     # Comprehensive documentation & user guide
+├── manifest.json                       # Chrome Manifest V3 configuration
+├── README.md                           # Project documentation & user guide
 ├── background/
-│   └── service-worker.js         # Background coordinator, local threat synthesizer & storage manager
+│   └── service-worker.js               # Header capture, toolbar badge/blink alerts, extension audit & BYOK Gemini caller
 ├── content/
-│   ├── ai-sanitizer.js           # Local privacy shield: token masking & sensitive data redaction
-│   ├── content.js                # Core content script orchestrator & mutation observer
-│   ├── cve-registry.js           # Dynamic CVE/OWASP rule definitions with CVSS v3.1 & verification steps
-│   ├── dom-security.js           # Passive DOM structure, dangerous tag, and link inspector
-│   ├── extension-security.js     # Browser extension privilege analyzer
-│   ├── form-security.js          # Insecure form method and credential submission analyzer
-│   ├── phishing-security.js      # Heuristic domain spoofing & suspicious URL analyzer
-│   ├── prompt-injection-security.js # Client-side LLM prompt injection detector
-│   ├── risk-engine.js            # Deterministic composite risk calculator
-│   ├── script-iframe-security.js # Third-party script & cross-origin iframe security auditor
-│   ├── security-auditor.js       # Technology stack profiler, attack surface scout, & pentest report engine
-│   ├── sensitive-data-security.js# Credit card (Luhn), API key, and token disclosure detector
-│   ├── siem-engine.js            # Client-side SOC/SIEM engine, MITRE ATT&CK mapper, & CEF/JSONL exporters
-│   ├── url-security.js           # URL protocol, high-risk port, and query parameter analyzer
-│   └── web-vulnerability-security.js # Dynamic execution runner for CVE registry rules
+│   ├── ai-sanitizer.js                 # URL/secret redaction & clean signal-only AI payload builder
+│   ├── content.js                      # Content script orchestrator, mutation observer & in-page alert pill
+│   ├── cve-registry.js                 # CVE/OWASP rule definitions with CVSS v3.1 & verification steps
+│   ├── dom-security.js                 # Passive DOM structure inspector
+│   ├── extension-security.js           # Extension privilege helper module
+│   ├── form-security.js                # Form method, password-in-GET, cross-origin & sensitive input analyzer
+│   ├── phishing-security.js            # Heuristic phishing & domain spoofing analyzer
+│   ├── prompt-injection-security.js    # Client-side prompt injection detector
+│   ├── risk-engine.js                  # Noise-filtered composite risk calculator
+│   ├── script-iframe-security.js       # Script sinks, third-party scripts & verified/unverified iframe auditor
+│   ├── security-auditor.js             # Tech profiler, API route scout, CSP parser & cookie hygiene auditor
+│   ├── sensitive-data-security.js      # Credit card (Luhn), localStorage JWT & inline script secret leak scanner
+│   ├── url-security.js                 # URL protocol, port & query parameter analyzer
+│   └── web-vulnerability-security.js   # Execution runner for CVE registry rules
 ├── dashboard/
-│   ├── dashboard.html            # Full-page security dashboard, auditor suite & SIEM intelligence console
-│   ├── dashboard.css             # Cyberpunk ocular theme styling & responsive layouts
-│   └── dashboard.js              # Dashboard event bus, renderer, SIEM log filters, & report downloader
-├── icons/                        # High-resolution extension icons (16px, 32px, 48px, 128px)
+│   ├── dashboard.html                  # Full-page dashboard, recon suite, AI analysis & settings UI
+│   ├── dashboard.css                   # Dashboard styling & responsive layouts
+│   └── dashboard.js                    # Dashboard renderer, false-positive triage purge, .md & PDF exporters
+├── icons/                              # Extension icons (16px, 32px, 48px, 128px)
 └── popup/
-    ├── popup.html                # Fast-access toolbar popup interface
-    ├── popup.css                 # Popup ocular styling
-    └── popup.js                  # Quick risk gauge renderer & dashboard launcher
+    ├── popup.html                      # Quick-access toolbar popup UI
+    ├── popup.css                       # Popup styling
+    └── popup.js                        # Popup risk summary & dashboard launcher
 ```
 
 ---
@@ -132,119 +126,73 @@ ThreatLens_MadDoG/
 
 ### Step 1: Install & Load in Google Chrome
 
-1. Clone or download this repository to your computer:
+1. Clone or download this repository:
    ```bash
    git clone https://github.com/pallavimahajan369/ThreatLens_MadDoG.git
    ```
-2. Open Google Chrome and enter `chrome://extensions/` in the address bar.
-3. Toggle on **Developer mode** in the upper-right corner.
-4. Click the **Load unpacked** button.
-5. In the file picker, select the project directory (`ThreatLens_MadDoG`, the folder containing `manifest.json`).
-6. ThreatLens is now installed and immediately active!
+2. Open Chrome and navigate to `chrome://extensions/`.
+3. Enable **Developer mode** (top-right toggle).
+4. Click **Load unpacked** and select the folder containing `manifest.json`.
+5. ThreatLens is now active!
+
+*(Whenever you update the code or reload the extension, press **F5** on already-open tabs so the fresh content script runs and live HTTP response headers are captured.)*
 
 ---
 
-### Step 2: Pin ThreatLens to Your Toolbar
+### Step 2: Watch Toolbar & In-Page Alerts
 
-1. Click the **Extensions puzzle icon (🧩)** in Chrome's top-right toolbar.
-2. Locate **ThreatLens - Ocular Web Security** in the list.
-3. Click the **Pin (📌)** icon.
-4. The ThreatLens ocular badge icon will now appear permanently on your toolbar for fast access.
+- **Pinned to toolbar:** Click the puzzle icon (🧩) and pin **ThreatLens**.
+  - Green **`✓`** → `SAFE`
+  - Blank → `LOW` (no major threats)
+  - Amber **`!`** → `MEDIUM`
+  - Blinking red **`!`** → `HIGH` (hover for reason)
+  - Fast-blinking red **`!!`** → `CRITICAL` (hover for reason)
+- **Not pinned:** If a website triggers **`HIGH`** or **`CRITICAL`** risk, ThreatLens shows a dismissible pulsing red alert pill in the bottom-right corner — click it to jump straight into the dashboard for that tab.
 
----
-
-### Step 3: Passive Real-Time Browsing & Quick Recon
-
-1. Browse to any target website or web application (e.g. your local staging site or testing lab).
-2. ThreatLens automatically and silently evaluates the page on load without injecting visual changes or cluttering the webpage console.
-3. Click the **ThreatLens extension icon** in your toolbar to open the quick popup:
-   - **Overall Risk Gauge**: Displays instant risk status (`SAFE`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`).
-   - **DOM & Attack Surface Stats**: Summary of interactive forms, scripts, and iframes detected.
-   - **Findings Count**: Number of detected web vulnerabilities and security anomalies.
-   - **Launch Dashboard Button**: Click **Deep Audit** or **Open Dashboard** to transition into full-screen investigation mode.
+*(Toolbar and in-page alerts are driven strictly by **website risk**, so normal high-permission extensions like AdBlockers won't trigger false red alerts on every site.)*
 
 ---
 
-### Step 4: Full-Screen Threat Investigation Dashboard
+### Step 3: Deep Audit Dashboard
 
-Opening the dashboard displays the complete suite of analytical modules:
+Click the ThreatLens icon → **View Details** to inspect:
 
-- **Executive Security Verdict**: At-a-glance status of Website Security, Extension Security, and Local Privacy Mode.
-- **Deep Code Inspector**: Tabular breakdown of all detected vulnerabilities categorized by severity.
-- **Vulnerability Cards**: Click any finding card to review:
-  - **CVSS v3.1 Score**: e.g., `8.6 (HIGH)` with full vector string `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N`.
-  - **Impacted Location**: Exact URL, URI path, or DOM element.
-  - **Risk Explanation**: Detailed technical root-cause breakdown.
-  - **Developer Solution**: Copy-ready remediation code (e.g., PHP PDO parameterized queries, Apache rewrite rules).
-  - **Ethical Verification Guide**: Step-by-step methodology to verify the finding safely in an authorized environment.
-
----
-
-### Step 5: Ethical Hacker & Reconnaissance Suite
-
-Scroll to the **Ethical Hacker & Security Auditor Suite** section on the dashboard:
-
-1. **Technology Profile**:
-   - Fingerprints CMS engines, frameworks, languages, and web servers (PHP, Apache HTTP Server, Nginx, Node.js, Express, Django, React, jQuery).
-2. **Attack Surface & Discovered Routes**:
-   - Identifies internal API routes (e.g., `/api/v1/...`, `/auth/...`) parsed from script references.
-   - Highlights hidden `<input type="hidden">` parameters that could accept unauthorized manipulation.
-   - Discovers developer HTML comments (`<!-- TODO: ... -->`) left in the page source.
-3. **Header & Cookie Security Hygiene**:
-   - Checks Transport Encryption (`HTTPS`).
-   - Evaluates Content Security Policy (`CSP Meta Tag`).
-   - Audits accessible session cookies (flags session tokens like `PHPSESSID` missing the `HttpOnly` or `SameSite` flags).
+- **Overview:** Overall Risk, Website Security, Active CVE/CWE count, Extension Security, and Privacy Status.
+- **Security Findings:** Real issues vs. harmless inventory items (harmless inventory items omit `Copy PoC` clutter). Click **View Details →** on any finding for CVSS v3.1 score, root cause, verification steps, and code fix.
+- **Extension Security:** Per-extension permissions and risk breakdown.
+- **Ethical Hacker & Security Auditor Suite:**
+  - **Technology Profile** (frameworks, CDN/WAF)
+  - **Attack Surface & Discovered Routes** (JS-discovered endpoints, hidden inputs, HTML comments)
+  - **Header & Cookie Hygiene** (live HTTP headers checklist + exact cookie names missing `HttpOnly`)
 
 ---
 
-### Step 6: Client-Side SOC & SIEM Intelligence Console
+### Step 4: Export Reports
 
-Scroll down to the **SOC & SIEM Intelligence Console** section:
+At the top of the **Ethical Hacker & Security Auditor Suite**:
 
-1. **Metrics Bar**:
-   - View real-time counters for Total Events Logged, Correlated Incidents, High/Critical Alerts, and Top Observed MITRE Technique.
-2. **Multi-Stage Incident Correlation**:
-   - ThreatLens groups related isolated events into multi-stage attack chains (e.g., *Reconnaissance Target Discovery -> Public-Facing Exploitation Endpoint -> Accessible Session Token Exposure*).
-   - Provides concrete **SOC Analyst Action** guidance for incident triage.
-3. **MITRE ATT&CK® Enterprise Alignment**:
-   - Visually maps security events to specific tactics and techniques (e.g., `T1190` *Exploit Public-Facing Application*, `T1059` *Command & Scripting Interpreter*, `T1539` *Steal Web Session Cookie*, `T1082` *System Information Discovery*).
-4. **Real-Time Security Event Stream**:
-   - Filter events by severity (`All`, `Critical Only`, `High & Critical`, `Medium+`, `Low / Info`) or search by keyword/technique ID.
-5. **SIEM Exporters (1-Click Download)**:
-   - **`📥 Export CEF (Splunk)`**: Downloads events in Micro Focus ArcSight Common Event Format (`.cef`) for Splunk, QRadar, or ArcSight ingestion.
-   - **`📥 Export JSONL (ELK)`**: Downloads structured JSON Lines (`.jsonl`) for Elasticsearch, Logstash, and Kibana.
-   - **`📄 Export Syslog`**: Generates standard RFC-5424 syslog streams (`.log`) for rsyslog, syslog-ng, or SIEM forwarders.
-   - **`🧹 Clear Logs`**: Resets the local SIEM log repository.
+- **`📑 Export Report (.md)`** — Downloads a structured Markdown audit report with Executive Summary (real Gemini AI summary when available), Tech Stack, Discovered Routes, Actionable Security Findings, HTTP Headers table, cookie names, Informational Page Inventory, and recommended code fix.
+- **`🖨️ Export PDF`** — Opens a clean, print-ready standalone HTML report in a new tab. Press `Ctrl+P` (or `Cmd+P`) → **Save as PDF**.
+- **`📋 Copy PoC`** *(on actionable finding cards)* — Copies a HackerOne/Bugcrowd-formatted PoC report for that specific finding.
 
 ---
 
-### Step 7: Export an Audit-Grade Pentest Report
+### Step 5: (Optional) Google Gemini AI Analysis (BYOK)
 
-1. Click the **`📑 Export Pentest Report (.md)`** button at the top of the Ethical Hacker Suite.
-2. ThreatLens automatically generates a complete, professional security audit report in Markdown format:
-   - Target Executive Summary & Date/Timestamp.
-   - Complete Technology Fingerprint.
-   - Attack Surface Profile (Discovered endpoints & hidden parameters).
-   - Comprehensive Vulnerability Findings with CVSS v3.1 Scores & Vectors.
-   - Technical Remediation Code & Step-by-Step Ethical Verification Procedures.
-   - Header & Cookie Security Posture.
-3. Use the generated report directly for client deliverables, bug bounty submissions, or internal compliance reviews.
+ThreatLens performs **100% local scanning** without any API key and shows **no fake AI output** when unconfigured. For deep AI reasoning and false-positive triage:
 
----
-
-### Step 8: (Optional) Personal Google Gemini AI Neural Engine
-
-ThreatLens provides **100% deterministic local scanning out of the box** without any API key. If you want optional plain-English threat interpretation and natural language developer guidance:
-
-1. Scroll to **Settings & Protection Controls** at the bottom of the dashboard.
-2. Obtain a free Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey).
-3. Paste the key into the **Personal Google Gemini API Key** field and click **Save Key**.
-4. Your key is stored **100% locally** in your encrypted browser storage—never transmitted to any third-party server.
-5. Click **✦ Analyze with AI** at any time to generate interactive threat analogies, plain-language impacts, and conversational fixes.
+1. Scroll to **Settings & Protection Controls** in the dashboard.
+2. Get a free API key from [Google AI Studio](https://aistudio.google.com/apikey).
+3. Paste it into **Personal Google Gemini API Key** and click **Save Key** (stored locally in `chrome.storage.local`).
+4. Click **✦ Analyze with AI** on any scanned page to get:
+   - Executive Threat Summary & Blast Radius
+   - Multi-Stage Attack Chain & WAF/Mitigation Notes
+   - **Autonomous False-Positive Triage** (removes verified false positives and recalculates website risk)
+   - Plain-language user explanation & developer code fix
 
 ---
 
 ## ⚖️ Ethical Use & Disclaimer
 
 > [!IMPORTANT]
-> ThreatLens is designed for authorized security assessments, defensive hardening, bug bounty investigations on permitted scopes, and academic educational research. Always obtain explicit authorization before testing any third-party infrastructure. The authors assume no liability for misuse.
+> ThreatLens is designed for authorized security assessments, defensive hardening, bug bounty research within permitted scope, and educational learning. Always obtain explicit permission before testing third-party infrastructure.

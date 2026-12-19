@@ -422,6 +422,106 @@
 
 
         // =========================================
+        // 7B. BROWSER LOCALSTORAGE & JWT AUDITING
+        // =========================================
+        let storageJwtCount = 0;
+        let storageSecretCount = 0;
+        try {
+            if (typeof window !== "undefined" && window.localStorage) {
+                for (let i = 0; i < window.localStorage.length; i++) {
+                    const key = window.localStorage.key(i);
+                    const val = window.localStorage.getItem(key) || "";
+                    if (val.length > 20 && /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/.test(val)) {
+                        storageJwtCount++;
+                    } else if (val.length > 5 && /^(?:token|auth(?:_token)?|jwt|access_token|secret)$/i.test(key)) {
+                        storageSecretCount++;
+                    }
+                }
+            }
+        } catch (e) {}
+
+        if (storageJwtCount > 0) {
+            findings.push({
+                category: "SENSITIVE_DATA",
+                type: "INSECURE_LOCALSTORAGE_JWT",
+                severity: "HIGH",
+                count: storageJwtCount,
+                reason: `${storageJwtCount} unencrypted JWT token(s) stored in browser localStorage (susceptible to XSS session hijacking)`,
+                redactedValue: "[REDACTED_JWT_TOKEN]"
+            });
+        }
+
+        if (storageSecretCount > 0) {
+            findings.push({
+                category: "SENSITIVE_DATA",
+                type: "TOKEN_OR_SECRET",
+                severity: "HIGH",
+                count: storageSecretCount,
+                reason: `${storageSecretCount} authentication secret(s) stored in browser localStorage`,
+                redactedValue: "[REDACTED_SECRET]"
+            });
+        }
+
+        // =========================================
+        // 7C. HIGH-CONFIDENCE INLINE SCRIPT SECRET LEAKS
+        // =========================================
+        const secretSignatures = [
+            { label: "Stripe Live Secret Key", severity: "CRITICAL", regex: /\bsk_live_[0-9a-zA-Z]{20,}\b/g },
+            { label: "GitHub Personal Access Token", severity: "CRITICAL", regex: /\b(?:ghp_[0-9A-Za-z]{30,}|github_pat_[0-9A-Za-z_]{40,})\b/g },
+            { label: "Slack Token", severity: "HIGH", regex: /\bxox[baprs]-[0-9A-Za-z-]{20,}\b/g },
+            { label: "AWS Access Key ID", severity: "CRITICAL", regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
+            { label: "OpenAI Secret Key", severity: "CRITICAL", regex: /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}\b/g },
+            { label: "Private Key Block", severity: "CRITICAL", regex: /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/g }
+        ];
+
+        const inlineSecretItems = [];
+        const seenSecretTypes = new Set();
+        const inlineScriptsForSecrets = document.querySelectorAll("script:not([src])");
+        inlineScriptsForSecrets.forEach((scriptEl, idx) => {
+            const rawCode = scriptEl.textContent || "";
+            if (!rawCode || rawCode.length > 500000) return;
+            secretSignatures.forEach((sig) => {
+                sig.regex.lastIndex = 0;
+                const match = sig.regex.exec(rawCode);
+                if (match) {
+                    const matched = match[0];
+                    const redacted = matched.slice(0, Math.min(8, matched.length)) + "...[REDACTED]";
+                    seenSecretTypes.add(sig.label);
+                    if (inlineSecretItems.length < 10) {
+                        inlineSecretItems.push({
+                            title: sig.label,
+                            location: `Inline <script> #${idx + 1}`,
+                            preview: redacted,
+                            type: "Hardcoded Secret in Script",
+                            detail: `High-confidence secret pattern matched (${sig.severity})`,
+                            pageUrl: window.location.href,
+                            fileName: `Inline Script #${idx + 1}`,
+                            sourceType: "Inline JavaScript"
+                        });
+                    }
+                }
+            });
+        });
+
+        if (inlineSecretItems.length > 0) {
+            const hasCritical = inlineSecretItems.some(i => i.detail.includes("CRITICAL"));
+            findings.push({
+                category: "SENSITIVE_DATA",
+                type: "HARDCODED_SECRET_LEAK",
+                severity: hasCritical ? "CRITICAL" : "HIGH",
+                count: inlineSecretItems.length,
+                reason: `${inlineSecretItems.length} hardcoded secret/credential leak(s) detected in inline scripts (${Array.from(seenSecretTypes).join(", ")})`,
+                redactedValue: "[REDACTED]",
+                details: {
+                    title: "Hardcoded Secrets in Client-Side JavaScript",
+                    items: inlineSecretItems,
+                    riskExplanation: "Private API keys, tokens, or private key blocks embedded in client-side scripts are publicly readable by every visitor and can lead to account takeover, unauthorized billing, or data breaches.",
+                    solution: "1. Immediately revoke and rotate the exposed key(s).\n2. Move secret operations to a server-side backend or serverless proxy.\n3. Never ship private credentials in frontend bundles or inline HTML."
+                }
+            });
+        }
+
+        // =========================================
         // 8. NO FINDINGS
         // =========================================
 

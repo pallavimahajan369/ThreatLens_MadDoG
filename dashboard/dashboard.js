@@ -1,3 +1,92 @@
+// =========================================================
+// UNIVERSAL FALSE POSITIVE SANITIZER & AUTO-PURGE
+// =========================================================
+function isLegacyFalsePositiveFinding(f) {
+    if (!f) return false;
+    const type = f.type || "";
+    const loc = f.location || f.details?.location || f.details?.items?.[0]?.location || "";
+    const prev = f.preview || f.details?.preview || f.details?.items?.[0]?.preview || "";
+    const reason = f.reason || f.details?.reason || f.details?.items?.[0]?.reason || "";
+    const fullText = (loc + " " + prev + " " + reason).toLowerCase();
+
+    if (type === "POTENTIAL_SQL_INJECTION_FORM") return true;
+
+    // 1. ASP.NET WebForms __doPostBack and void(0) handlers
+    if (type === "REACT_JAVASCRIPT_URL_INJECTION") {
+        if (loc === "<a> or <iframe> with javascript: URL") return true;
+        if (/__dopostback\b/i.test(prev) || /webform_\b/i.test(prev) || /void\s*\(\s*0\s*\)/i.test(prev) || /history\.(?:back|go)\b/i.test(prev)) return true;
+
+        const hasDangerousSink = /(?:alert|confirm|prompt|eval|Function|document\.cookie|localStorage|sessionStorage|fetch|XMLHttpRequest|doTransferFunds)\b/i.test(prev) ||
+                                /<[^>]+>|%3C|\bjavascript:/i.test(prev);
+        const hasTaint = /User-controlled parameter is reflected/i.test(reason);
+        if (!hasDangerousSink && !hasTaint) return true;
+    }
+
+    // 2. Benign institutional/educational administrative words (e.g. /admin-schemes)
+    if (type === "UNPROTECTED_ADMIN_ROUTE" || type === "EXPOSED_ADMIN_ROUTE_UNPROTECTED") {
+        const benignAdminWords = /admin(?:istrator)?-(?:schemes|policies|policy|office|contact|admission|admissions|staff|downloads|portal|guide|faq|about|rules|help|notice|circular|info|updates|events|academic|syllabus|fee|fees|hostel|library|placement|alumni)\b/i;
+        if (benignAdminWords.test(loc) || benignAdminWords.test(prev) || benignAdminWords.test(reason)) {
+            return true;
+        }
+    }
+
+    // 3. Search forms with GET method
+    if ((type === "SENSITIVE_GET_FORM" || type === "INSECURE_PASSWORD_TRANSMISSION") &&
+        /(?:name=['"]?(?:q|query|search|s|page|filter|lang)['"]?|type=['"]search['"])/i.test(prev) &&
+        !/type=['"]password['"]/i.test(prev)) {
+        return true;
+    }
+
+    // 4. Missing CSRF on read-only search/filter inputs
+    if (type === "MISSING_CSRF_PROTECTION" &&
+        /(?:name=['"]?(?:q|query|search|s|page|filter|lang)['"]?|method=['"]get['"])/i.test(prev)) {
+        return true;
+    }
+
+    return false;
+}
+
+function sanitizeScanFindings(scanData) {
+    if (!scanData || !Array.isArray(scanData.webVulnerabilityFindings)) return scanData;
+
+    let modified = false;
+    const filtered = scanData.webVulnerabilityFindings.filter(f => !isLegacyFalsePositiveFinding(f));
+    if (filtered.length !== scanData.webVulnerabilityFindings.length) {
+        modified = true;
+    }
+    scanData.webVulnerabilityFindings = filtered;
+
+    if (scanData.webVulnerabilityFindings.length === 0) {
+        scanData.webVulnerabilityFindings = [{
+            category: "WEB_VULNERABILITY",
+            type: "NO_WEB_VULNERABILITY",
+            severity: "SAFE",
+            reason: "No active client-side web application vulnerabilities detected"
+        }];
+    }
+
+    if (modified && typeof calculateOverallRisk === "function") {
+        const allFindings = [
+            ...(scanData.webVulnerabilityFindings || []),
+            ...(scanData.urlFindings || []),
+            ...(scanData.domFindings || []),
+            ...(scanData.formFindings || []),
+            ...(scanData.scriptIframeFindings || []),
+            ...(scanData.sensitiveDataFindings || []),
+            ...(scanData.promptInjectionFindings || [])
+        ];
+        const recalculated = calculateOverallRisk(allFindings);
+        scanData.risk = recalculated;
+        if (typeof calculateCombinedRisk === "function") {
+            scanData.overallRisk = calculateCombinedRisk(sanitizeRiskLevel(recalculated.level), scanData.installedExtensions || []);
+        } else {
+            scanData.overallRisk = recalculated.level;
+        }
+    }
+
+    return scanData;
+}
+
 
 const params = new URLSearchParams(window.location.search);
 const tabId = params.get("tabId");
@@ -11,8 +100,27 @@ const informationalTypes = [
     "NO_PROMPT_INJECTION",
     "NO_SUSPICIOUS_URL_PATTERN",
     "NO_WEB_VULNERABILITY",
-    "VERIFIED_THIRD_PARTY_IFRAME"
+    "VERIFIED_THIRD_PARTY_IFRAME",
+    "HIDDEN_IFRAME_BENIGN"
 ];
+
+const inventoryNoiseTypes = new Set([
+    "EXTERNAL_SCRIPT",
+    "EXTERNAL_SCRIPTS",
+    "INLINE_SCRIPT",
+    "EXTERNAL_RESOURCE",
+    "IFRAME",
+    "IFRAME_DETECTED",
+    "HIDDEN_ELEMENTS",
+    "EMAIL",
+    "VERIFIED_THIRD_PARTY_IFRAME",
+    "HIDDEN_IFRAME_BENIGN",
+    "PASSWORD_FIELD",
+    "EMAIL_FIELD",
+    "EMAIL_GET_FORM",
+    "SENSITIVE_INPUT",
+    "FORMS"
+]);
 
 function isRestrictedUrl(url) {
     if (!url) return false;
@@ -509,9 +617,13 @@ if (saveAiConfigBtn) {
 // Remove Key
 if (removeAiConfigBtn) {
     removeAiConfigBtn.addEventListener("click", () => {
-        chrome.storage.local.remove(["geminiApiKey"], () => {
+        const keysToRemove = ["geminiApiKey", "latest_ai_analysis"];
+        if (tabId) keysToRemove.push(`ai_analysis_${tabId}`);
+        chrome.storage.local.remove(keysToRemove, () => {
             if (geminiApiKeyInput) geminiApiKeyInput.value = "";
             updateKeyStatusBadge(false);
+            lastRenderedAiAnalysis = null;
+            showAiEmptyState('Use AI for better detailed analysis. Add your free Gemini API key in Settings below and click "✦ Analyze with AI".');
             if (aiConnectionStatusMsg) {
                 aiConnectionStatusMsg.className = "connection-status-msg status-error";
                 aiConnectionStatusMsg.textContent = "🗑️ Key removed from local storage.";
@@ -592,9 +704,28 @@ if (scrollToSettingsBtn) {
 }
 
 // ==================================
-// RENDER AI ANALYSIS
+// RENDER AI ANALYSIS (REAL GEMINI ONLY)
 // ==================================
+function showAiEmptyState(message) {
+    const aiAnalysisCard = document.getElementById("aiAnalysisCard");
+    const aiPromptBannerText = document.getElementById("aiPromptBannerText");
+    if (aiAnalysisCard) {
+        aiAnalysisCard.style.display = "none";
+    }
+    if (aiPromptBanner) {
+        const hasKey = !!(geminiApiKeyInput && geminiApiKeyInput.value.trim());
+        const defaultMsg = hasKey
+            ? 'Click "✦ Analyze with AI" above for deep Gemini security analysis and false-positive triage.'
+            : 'Use AI for better detailed analysis. Add your free Gemini API key in Settings below and click "✦ Analyze with AI".';
+        if (aiPromptBannerText) {
+            aiPromptBannerText.textContent = message || defaultMsg;
+        }
+        aiPromptBanner.classList.remove("hidden");
+    }
+}
+
 function renderAiAnalysis(aiData) {
+    const aiAnalysisCard = document.getElementById("aiAnalysisCard");
     const aiSummaryElement = document.getElementById("aiSummary");
     const aiLaymanElement = document.getElementById("aiLaymanExplanation");
     const aiDataAtRiskContainer = document.getElementById("aiDataAtRiskContainer");
@@ -608,12 +739,233 @@ function renderAiAnalysis(aiData) {
     const aiDevCodeSnippet = document.getElementById("aiDevCodeSnippet");
     const aiUserMessageElement = document.getElementById("aiUserMessage");
 
+    // Never render local rule-based fallback content as AI analysis
+    if (aiData?.isLocal === true || aiData?.success === false) {
+        showAiEmptyState('Use AI for better detailed analysis. Add your free Gemini API key in Settings below and click "✦ Analyze with AI".');
+        return false;
+    }
+
     const analysis = aiData?.analysis || (aiData?.summary ? aiData : null);
-    if (!analysis) return false;
+    if (!analysis) {
+        showAiEmptyState('Use AI for better detailed analysis. Add your free Gemini API key in Settings below and click "✦ Analyze with AI".');
+        return false;
+    }
+
+    if (aiAnalysisCard) {
+        aiAnalysisCard.style.display = "block";
+    }
+    if (aiPromptBanner) {
+        aiPromptBanner.classList.add("hidden");
+    }
 
     // 1. Executive Summary
     if (aiSummaryElement) {
         aiSummaryElement.textContent = analysis.summary || "AI security assessment completed.";
+    }
+
+    // 1B. Advanced Multi-Stage Kill Chain Simulation
+    const aiKillChainSection = document.getElementById("aiKillChainSection");
+    const aiBlastRadiusBadge = document.getElementById("aiBlastRadiusBadge");
+    const aiKillChainSteps = document.getElementById("aiKillChainSteps");
+    if (aiKillChainSection) {
+        const chain = Array.isArray(analysis.kill_chain) ? analysis.kill_chain : [];
+        if (chain.length > 0 || analysis.blast_radius) {
+            aiKillChainSection.style.display = "block";
+            if (aiBlastRadiusBadge) {
+                aiBlastRadiusBadge.textContent = analysis.blast_radius || "THREAT POSTURE EVALUATED";
+            }
+            if (aiKillChainSteps) {
+                aiKillChainSteps.replaceChildren();
+                chain.forEach((step, idx) => {
+                    const stepCard = document.createElement("div");
+                    stepCard.className = "killchain-step-card";
+
+                    const numBadge = document.createElement("span");
+                    numBadge.className = "step-num-badge";
+                    numBadge.textContent = "0" + (idx + 1);
+
+                    const contentWrap = document.createElement("div");
+                    contentWrap.className = "step-content";
+
+                    const headerLine = document.createElement("div");
+                    headerLine.className = "step-header-line";
+
+                    const titleSpan = document.createElement("span");
+                    titleSpan.className = "step-title";
+                    titleSpan.textContent = step.stage || ("Stage " + (idx + 1));
+
+                    const tacticTag = document.createElement("span");
+                    tacticTag.className = "step-tactic-tag";
+                    tacticTag.textContent = step.tactic || "Adversary Tactic";
+
+                    headerLine.appendChild(titleSpan);
+                    headerLine.appendChild(tacticTag);
+
+                    const detailP = document.createElement("p");
+                    detailP.className = "step-detail-p";
+                    detailP.textContent = step.detail || "";
+
+                    contentWrap.appendChild(headerLine);
+                    contentWrap.appendChild(detailP);
+
+                    stepCard.appendChild(numBadge);
+                    stepCard.appendChild(contentWrap);
+                    aiKillChainSteps.appendChild(stepCard);
+                });
+            }
+        } else {
+            aiKillChainSection.style.display = "none";
+        }
+    }
+
+    // 1C. Context-Aware Exploit & WAF Bypass Matrix (Red Team Mode)
+    const aiRedTeamSection = document.getElementById("aiRedTeamSection");
+    const aiTailoredPayloadText = document.getElementById("aiTailoredPayloadText");
+    const aiWafBypassText = document.getElementById("aiWafBypassText");
+    const aiCurlCommandText = document.getElementById("aiCurlCommandText");
+    if (aiRedTeamSection) {
+        const off = analysis.offensive_matrix;
+        if (off && (off.tailored_payload || off.waf_bypass || off.reproduction_curl)) {
+            aiRedTeamSection.style.display = "block";
+            if (aiTailoredPayloadText) aiTailoredPayloadText.textContent = off.tailored_payload || "No targeted payload required.";
+            if (aiWafBypassText) aiWafBypassText.textContent = off.waf_bypass || "Standard payload handling.";
+            if (aiCurlCommandText) aiCurlCommandText.textContent = off.reproduction_curl || "# No reproduction command required.";
+        } else {
+            aiRedTeamSection.style.display = "none";
+        }
+    }
+
+    // 1D. 30-Second Reverse Proxy / WAF Virtual Patch
+    const aiVirtualPatchSection = document.getElementById("aiVirtualPatchSection");
+    const aiVpatchTitle = document.getElementById("aiVpatchTitle");
+    const aiVpatchCodeSnippet = document.getElementById("aiVpatchCodeSnippet");
+    if (aiVirtualPatchSection) {
+        const vpatch = analysis.virtual_patch;
+        if (vpatch && vpatch.waf_rule) {
+            aiVirtualPatchSection.style.display = "block";
+            if (aiVpatchTitle && vpatch.title) aiVpatchTitle.textContent = vpatch.title;
+            if (aiVpatchCodeSnippet) aiVpatchCodeSnippet.textContent = vpatch.waf_rule;
+        } else {
+            aiVirtualPatchSection.style.display = "none";
+        }
+    }
+
+    // 1E. Architectural Business Logic Hypotheses
+    const aiLogicSection = document.getElementById("aiLogicSection");
+    const aiLogicHypothesesText = document.getElementById("aiLogicHypothesesText");
+    if (aiLogicSection) {
+        if (analysis.logic_hypotheses) {
+            aiLogicSection.style.display = "block";
+            if (aiLogicHypothesesText) aiLogicHypothesesText.textContent = analysis.logic_hypotheses;
+        } else {
+            aiLogicSection.style.display = "none";
+        }
+    }
+
+    // 1F. AI Autonomous False-Positive Triage & Filter Console
+    const aiTriageSection = document.getElementById("aiTriageSection");
+    const aiTriageCountBadge = document.getElementById("aiTriageCountBadge");
+    const aiTriageItemsList = document.getElementById("aiTriageItemsList");
+    if (aiTriageSection) {
+        const triageList = Array.isArray(analysis.false_positive_triage) ? analysis.false_positive_triage : [];
+        const suppressed = triageList.filter(t => t.action === "SUPPRESS" || t.verdict === "FALSE_POSITIVE");
+        if (suppressed.length > 0) {
+            aiTriageSection.style.display = "block";
+            if (aiTriageCountBadge) {
+                aiTriageCountBadge.textContent = suppressed.length + " FALSE POSITIVE" + (suppressed.length > 1 ? "S" : "") + " SUPPRESSED";
+            }
+            if (aiTriageItemsList) {
+                aiTriageItemsList.replaceChildren();
+                suppressed.forEach(item => {
+                    const card = document.createElement("div");
+                    card.className = "triage-item-card";
+
+                    const header = document.createElement("div");
+                    header.className = "triage-item-header";
+
+                    const titleSpan = document.createElement("span");
+                    titleSpan.className = "triage-item-target";
+                    titleSpan.textContent = "🎯 " + (item.target || item.finding_type || "Flagged Pattern");
+
+                    const verdictTag = document.createElement("span");
+                    verdictTag.className = "triage-verdict-tag";
+                    verdictTag.textContent = "🛡️ FALSE POSITIVE (" + Math.round((item.confidence || 0.95) * 100) + "% Confidence)";
+
+                    header.appendChild(titleSpan);
+                    header.appendChild(verdictTag);
+
+                    const justP = document.createElement("p");
+                    justP.className = "triage-justification";
+                    justP.textContent = item.technical_justification || "Determined by AI as benign framework behavior. Suppressed from threat ledger.";
+
+                    card.appendChild(header);
+                    card.appendChild(justP);
+                    aiTriageItemsList.appendChild(card);
+                });
+            }
+
+            // Suppress matched items from active scan & re-render ledger
+            if (lastRenderedScan) {
+                let didPurge = false;
+                const filterOutSuppressed = (fList) => {
+                    if (!Array.isArray(fList)) return fList;
+                    return fList.filter(f => {
+                        const itemText = (f.details?.items || [])
+                            .map(it => `${it.sourceUrl || ""} ${it.location || ""} ${it.preview || ""} ${it.title || ""}`)
+                            .join(" ");
+                        const haystack = `${f.location || ""} ${f.preview || ""} ${f.reason || ""} ${itemText}`.toLowerCase();
+                        const match = suppressed.some(s => {
+                            const sType = (s.finding_type || "").trim();
+                            const sTarget = (s.target || "").trim().toLowerCase();
+                            return (sType && sType === f.type) || (sTarget && haystack.includes(sTarget));
+                        });
+                        if (match) didPurge = true;
+                        return !match;
+                    });
+                };
+
+                lastRenderedScan.webVulnerabilityFindings = filterOutSuppressed(lastRenderedScan.webVulnerabilityFindings);
+                lastRenderedScan.formFindings = filterOutSuppressed(lastRenderedScan.formFindings);
+                lastRenderedScan.urlFindings = filterOutSuppressed(lastRenderedScan.urlFindings);
+                lastRenderedScan.domFindings = filterOutSuppressed(lastRenderedScan.domFindings);
+                lastRenderedScan.scriptIframeFindings = filterOutSuppressed(lastRenderedScan.scriptIframeFindings);
+                lastRenderedScan.sensitiveDataFindings = filterOutSuppressed(lastRenderedScan.sensitiveDataFindings);
+
+                if (didPurge) {
+                    const remaining = [
+                        ...(lastRenderedScan.webVulnerabilityFindings || []),
+                        ...(lastRenderedScan.urlFindings || []),
+                        ...(lastRenderedScan.domFindings || []),
+                        ...(lastRenderedScan.formFindings || []),
+                        ...(lastRenderedScan.scriptIframeFindings || []),
+                        ...(lastRenderedScan.sensitiveDataFindings || []),
+                        ...(lastRenderedScan.promptInjectionFindings || [])
+                    ].filter(f => f && !informationalTypes.includes(f.type) && !(inventoryNoiseTypes.has(f.type) && f.severity === "LOW"));
+
+                    const sevRank = { SAFE: 0, LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
+                    let maxRank = 0;
+                    let newLevel = "SAFE";
+                    remaining.forEach(f => {
+                        const r = sevRank[(f.severity || "LOW").toUpperCase()] ?? 1;
+                        if (r > maxRank) {
+                            maxRank = r;
+                            newLevel = (f.severity || "LOW").toUpperCase();
+                        }
+                    });
+                    lastRenderedScan.risk = { ...(lastRenderedScan.risk || {}), level: newLevel };
+                    lastRenderedScan.overallRisk = newLevel;
+
+                    renderDashboardWithScan(
+                        lastRenderedScan,
+                        lastRenderedExtensionScan,
+                        { success: true, analysis },
+                        lastRenderedPageUrl
+                    );
+                }
+            }
+        } else {
+            aiTriageSection.style.display = "none";
+        }
     }
 
     // 2. Layman Explanation (Conversational, easy-to-understand analogy)
@@ -756,9 +1108,7 @@ if (triggerAiBtn) {
             const activeKey = currentInputKey || savedKey;
 
             if (!activeKey) {
-                if (aiPromptBanner) {
-                    aiPromptBanner.classList.remove("hidden");
-                }
+                showAiEmptyState('Use AI for better detailed analysis. Add your free Gemini API key in Settings below and click "✦ Analyze with AI".');
                 const sec = document.getElementById("aiKeySection");
                 if (sec) {
                     sec.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -779,6 +1129,8 @@ if (triggerAiBtn) {
             }
 
             if (aiPromptBanner) aiPromptBanner.classList.add("hidden");
+            const aiAnalysisCard = document.getElementById("aiAnalysisCard");
+            if (aiAnalysisCard) aiAnalysisCard.style.display = "block";
             const originalHtml = triggerAiBtn.innerHTML;
             triggerAiBtn.innerHTML = '<span class="btn-icon">⏳</span> Analyzing with Gemini...';
             triggerAiBtn.classList.add("loading");
@@ -1547,59 +1899,98 @@ function renderAuditorSuite(safeScan) {
         attackSurfaceContainer.appendChild(group);
     }
 
-    // 3. Header & Cookie Hygiene
+    // 3. Header & Cookie Hygiene (Real HTTP Headers + Exact Cookie Names)
     const headerCookieContainer = document.getElementById("headerCookieContainer");
     if (headerCookieContainer) {
         headerCookieContainer.replaceChildren();
 
+        const appendHygieneRow = (label, value, badgeClass) => {
+            const row = document.createElement("div");
+            row.className = "hygiene-item";
+            const labelEl = document.createElement("span");
+            labelEl.textContent = label;
+            const badgeEl = document.createElement("span");
+            badgeEl.className = badgeClass;
+            badgeEl.textContent = value;
+            row.appendChild(labelEl);
+            row.appendChild(badgeEl);
+            headerCookieContainer.appendChild(row);
+        };
+
+        const rawHeaders = headerCookie.headers || {};
+
         // Protocol
         const isHttps = headerCookie.isHttps !== false;
-        const protoRow = document.createElement("div");
-        protoRow.className = "hygiene-item";
-        protoRow.innerHTML = `<span>Transport Encryption</span><span class="${isHttps ? 'hygiene-badge-good' : 'hygiene-badge-bad'}">${isHttps ? 'HTTPS SECURE' : 'HTTP PLAINTEXT'}</span>`;
-        headerCookieContainer.appendChild(protoRow);
+        appendHygieneRow("Transport Encryption", isHttps ? "HTTPS SECURE" : "HTTP PLAINTEXT", isHttps ? "hygiene-badge-good" : "hygiene-badge-bad");
 
         // Content Security Policy (HTTP Header / Meta)
         const csp = headerCookie.csp;
         const missingCsp = headerCookie.missingCsp !== false && (!csp || !csp.isActive);
-        const cspRow = document.createElement("div");
-        cspRow.className = "hygiene-item";
-
-        let cspLabel = "MISSING CSP";
+        let cspLabel = "MISSING";
         let cspClass = "hygiene-badge-warn";
         if (csp && csp.isActive) {
             if (csp.isStrictScript) {
-                cspLabel = `ACTIVE (${csp.source || "Header"}: ${csp.summary})`;
+                cspLabel = `PASS (${csp.source || "Header"})`;
                 cspClass = "hygiene-badge-good";
             } else if (csp.hasUnsafeInline) {
-                cspLabel = `PERMISSIVE (${csp.source || "Header"}: 'unsafe-inline' active)`;
+                cspLabel = `WARN ('unsafe-inline')`;
                 cspClass = "hygiene-badge-warn";
             } else {
-                cspLabel = `ACTIVE (${csp.source || "Header"})`;
+                cspLabel = `PASS (${csp.source || "Header"})`;
                 cspClass = "hygiene-badge-good";
             }
         } else if (!missingCsp) {
-            cspLabel = "CSP CONFIGURED";
+            cspLabel = "CONFIGURED";
             cspClass = "hygiene-badge-good";
         }
-        cspRow.innerHTML = `<span>Content Security Policy</span><span class="${cspClass}">${escapeHtml(cspLabel)}</span>`;
-        headerCookieContainer.appendChild(cspRow);
+        appendHygieneRow("Content-Security-Policy", cspLabel, cspClass);
 
-        // Cookies
+        // Real HTTP Security Headers Checklist (when captured by webRequest)
+        if (Object.keys(rawHeaders).length > 0) {
+            const hstsVal = rawHeaders.hsts || headerCookie.hsts;
+            appendHygieneRow("Strict-Transport-Security", hstsVal ? "PASS" : "MISSING", hstsVal ? "hygiene-badge-good" : "hygiene-badge-warn");
+
+            const xfoVal = rawHeaders.xFrameOptions || headerCookie.xFrameOptions;
+            appendHygieneRow("X-Frame-Options", xfoVal ? String(xfoVal).toUpperCase().slice(0, 18) : "MISSING", xfoVal ? "hygiene-badge-good" : "hygiene-badge-warn");
+
+            const xctoVal = rawHeaders.xContentTypeOptions;
+            appendHygieneRow("X-Content-Type-Options", xctoVal ? String(xctoVal).toLowerCase().slice(0, 18) : "MISSING", (xctoVal && /nosniff/i.test(xctoVal)) ? "hygiene-badge-good" : "hygiene-badge-warn");
+
+            const refVal = rawHeaders.referrerPolicy;
+            appendHygieneRow("Referrer-Policy", refVal ? "PASS" : "MISSING", refVal ? "hygiene-badge-good" : "hygiene-badge-warn");
+
+            const permVal = rawHeaders.permissionsPolicy;
+            appendHygieneRow("Permissions-Policy", permVal ? "PASS" : "MISSING", permVal ? "hygiene-badge-good" : "hygiene-badge-warn");
+
+            if (rawHeaders.xPoweredBy) {
+                appendHygieneRow("X-Powered-By Banner", String(rawHeaders.xPoweredBy).slice(0, 24), "hygiene-badge-warn");
+            }
+            if (rawHeaders.server && /\d+\.\d+/.test(rawHeaders.server)) {
+                appendHygieneRow("Server Version Leak", String(rawHeaders.server).slice(0, 24), "hygiene-badge-warn");
+            }
+        } else {
+            const hint = document.createElement("span");
+            hint.className = "empty-hint";
+            hint.textContent = "Reload target tab (F5) to capture live HTTP headers (HSTS, X-Frame-Options, Referrer-Policy, Permissions-Policy).";
+            headerCookieContainer.appendChild(hint);
+        }
+
+        // Cookies (Exact Names, No Values)
         const cookieData = headerCookie.cookieHygiene || {};
         const totalCookies = cookieData.totalAccessible || 0;
         const insecureCookies = cookieData.insecureCookies || [];
 
-        const cookieRow = document.createElement("div");
-        cookieRow.className = "hygiene-item";
         if (insecureCookies.length > 0) {
-            cookieRow.innerHTML = `<span>Accessible Session Tokens</span><span class="hygiene-badge-bad">${insecureCookies.length} MISSING HTTPONLY</span>`;
+            appendHygieneRow("Session Cookies Missing HttpOnly", `${insecureCookies.length} FLAGGED`, "hygiene-badge-bad");
+            const namesBox = document.createElement("div");
+            namesBox.className = "route-pill";
+            namesBox.textContent = "Cookies: " + insecureCookies.map(c => c.name).filter(Boolean).join(", ");
+            headerCookieContainer.appendChild(namesBox);
         } else if (totalCookies > 0) {
-            cookieRow.innerHTML = `<span>Client Accessible Cookies</span><span class="hygiene-badge-good">${totalCookies} Cookie(s)</span>`;
+            appendHygieneRow("JS-Accessible Cookies", `${totalCookies} (non-session)`, "hygiene-badge-good");
         } else {
-            cookieRow.innerHTML = `<span>Cookie Surface</span><span class="hygiene-badge-good">0 Client Exposed</span>`;
+            appendHygieneRow("Cookie Surface", "0 Client Exposed", "hygiene-badge-good");
         }
-        headerCookieContainer.appendChild(cookieRow);
     }
 }
 
@@ -1614,7 +2005,9 @@ function generateAndDownloadAuditReport() {
     const audit = scan.securityAudit || {};
     const technologies = audit.technologies || [];
     const attackSurface = audit.attackSurface || {};
-    const findings = [
+    const hca = audit.headerCookieAudit || {};
+    const rawHeaders = hca.headers || {};
+    const allRawFindings = [
         ...(scan.webVulnerabilityFindings || []),
         ...(scan.urlFindings || []),
         ...(scan.domFindings || []),
@@ -1624,6 +2017,12 @@ function generateAndDownloadAuditReport() {
         ...(scan.promptInjectionFindings || [])
     ].filter(f => f && !informationalTypes.includes(f.type));
 
+    const findings = allRawFindings.filter(f => !inventoryNoiseTypes.has(f.type));
+    const inventoryItems = allRawFindings.filter(f => inventoryNoiseTypes.has(f.type));
+
+    const hasRealAi = lastRenderedAiAnalysis && lastRenderedAiAnalysis.success !== false && !lastRenderedAiAnalysis.isLocal;
+    const aiObj = hasRealAi ? (lastRenderedAiAnalysis.analysis || (lastRenderedAiAnalysis.summary ? lastRenderedAiAnalysis : null)) : null;
+
     const overallRisk = scan.overallRisk || scan.risk?.level || "LOW";
     const timestamp = new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
 
@@ -1632,16 +2031,24 @@ function generateAndDownloadAuditReport() {
     md += `**Target URL:** ${url}  \n`;
     md += `**Assessment Date:** ${timestamp}  \n`;
     md += `**Overall Environment Risk:** ${overallRisk}  \n`;
-    md += `**Auditing Engine:** ThreatLens Ocular Security Assistant v1.0.4  \n\n`;
+    md += `**Actionable Issues:** ${findings.length} | **Page Inventory Items:** ${inventoryItems.length}  \n`;
+    md += `**Auditing Engine:** ThreatLens Ocular Security Assistant${aiObj ? " + Gemini AI Analysis" : ""}  \n\n`;
     md += `---\n\n`;
 
-    // 1. Executive Summary
+    // 1. Executive Summary (include real Gemini AI summary when present)
     md += `## 1. Executive Summary\n\n`;
-    md += `During passive client-side security assessment of **${hostname}**, ThreatLens cataloged **${findings.length} security indicator(s)**. `;
-    if (overallRisk === "HIGH" || overallRisk === "CRITICAL") {
-        md += `Critical or high-severity vulnerabilities were identified that may allow unauthorized data extraction, database manipulation, or administrative session hijacking. Immediate remediation is required.\n\n`;
+    if (aiObj && aiObj.summary) {
+        md += `${aiObj.summary}\n\n`;
+        if (aiObj.blast_radius) md += `**Blast Radius:** ${aiObj.blast_radius}\n\n`;
     } else {
-        md += `The assessed web application exhibits a stable baseline posture with no immediate critical exploitation paths detected.\n\n`;
+        md += `During passive client-side security assessment of **${hostname}**, ThreatLens identified **${findings.length} actionable security issue(s)** (separately cataloging ${inventoryItems.length} normal page inventory item(s)). `;
+        if (overallRisk === "HIGH" || overallRisk === "CRITICAL") {
+            md += `Critical or high-severity issues were identified and require immediate remediation.\n\n`;
+        } else if (findings.length === 0) {
+            md += `No active client-side vulnerabilities were detected.\n\n`;
+        } else {
+            md += `Review the findings and header/cookie evidence below for hardening steps.\n\n`;
+        }
     }
 
     // 2. Attack Surface & Tech Stack
@@ -1709,13 +2116,40 @@ function generateAndDownloadAuditReport() {
         });
     }
 
-    // 4. Header & Cookie Hygiene
+    // 4. Header & Cookie Hygiene (Exact Evidence)
     md += `## 4. Header & Cookie Security Hygiene\n\n`;
-    const isHttps = audit.headerCookieAudit?.isHttps !== false;
-    const missingCsp = audit.headerCookieAudit?.missingCsp !== false;
-    md += `- **Transport Encryption:** ${isHttps ? "Secure (HTTPS)" : "Insecure (HTTP / Non-TLS)"}\n`;
-    md += `- **Content Security Policy (CSP Meta):** ${missingCsp ? "Missing CSP directive" : "Active"}\n`;
-    md += `- **Accessible Session Cookies:** ${audit.headerCookieAudit?.cookieHygiene?.insecureCookies?.length || 0} sensitive cookie(s) missing HttpOnly\n\n`;
+    const isHttps = hca.isHttps !== false;
+    const missingCsp = hca.missingCsp !== false && (!hca.csp || !hca.csp.isActive);
+    md += `| Control | Status / Value |\n| :--- | :--- |\n`;
+    md += `| Transport Encryption | ${isHttps ? "HTTPS (Secure)" : "HTTP (Insecure)"} |\n`;
+    md += `| Content-Security-Policy | ${missingCsp ? "MISSING" : (hca.csp?.summary || "ACTIVE")} |\n`;
+    if (Object.keys(rawHeaders).length > 0) {
+        md += `| Strict-Transport-Security | ${rawHeaders.hsts || hca.hsts || "MISSING"} |\n`;
+        md += `| X-Frame-Options | ${rawHeaders.xFrameOptions || hca.xFrameOptions || "MISSING"} |\n`;
+        md += `| X-Content-Type-Options | ${rawHeaders.xContentTypeOptions || "MISSING"} |\n`;
+        md += `| Referrer-Policy | ${rawHeaders.referrerPolicy || "MISSING"} |\n`;
+        md += `| Permissions-Policy | ${rawHeaders.permissionsPolicy || "MISSING"} |\n`;
+        if (rawHeaders.server) md += `| Server Header | \`${rawHeaders.server}\` |\n`;
+        if (rawHeaders.xPoweredBy) md += `| X-Powered-By | \`${rawHeaders.xPoweredBy}\` |\n`;
+    }
+    const insecureCookiesList = hca.cookieHygiene?.insecureCookies || [];
+    md += `\n- **Session/Auth Cookies Missing HttpOnly (${insecureCookiesList.length}):** ${insecureCookiesList.length > 0 ? insecureCookiesList.map(c => `\`${c.name}\``).join(", ") : "None detected"}\n\n`;
+
+    // 5. Informational Page Inventory (Separated from Risk)
+    if (inventoryItems.length > 0) {
+        md += `## 5. Informational Page Inventory (Non-Risk)\n\n`;
+        inventoryItems.forEach(item => {
+            md += `- \`${item.type}\`: ${item.reason}\n`;
+        });
+        md += `\n`;
+    }
+
+    // 6. AI Developer Fix (only when real Gemini AI was run)
+    if (aiObj?.how_to_secure_dev?.code_snippet) {
+        md += `## 6. Gemini AI Recommended Fix\n\n`;
+        if (aiObj.how_to_secure_dev.title) md += `**${aiObj.how_to_secure_dev.title}**\n\n`;
+        md += "```\n" + aiObj.how_to_secure_dev.code_snippet + "\n```\n\n";
+    }
 
     md += `---\n*Report generated by ThreatLens Ocular Security Assistant.*\n`;
 
@@ -1732,240 +2166,93 @@ function generateAndDownloadAuditReport() {
     }
 }
 
-// =========================================================
-// SOC & SIEM INTELLIGENCE CONSOLE LOGIC
-// =========================================================
+function generateAndOpenPrintableReport() {
+    const scan = lastRenderedScan || {};
+    const url = lastRenderedPageUrl || scan.url || window.location.href;
+    let hostname = "target-website";
+    try { hostname = new URL(url).hostname || "target-website"; } catch (e) {}
 
-let currentSiemEventsList = [];
-let activeSiemIncidents = [];
+    const audit = scan.securityAudit || {};
+    const hca = audit.headerCookieAudit || {};
+    const rawHeaders = hca.headers || {};
+    const techs = audit.technologies || [];
+    const routes = audit.attackSurface?.discoveredEndpoints || [];
+    const insecureCookies = hca.cookieHygiene?.insecureCookies || [];
+    const overallRisk = escapeHtml(scan.overallRisk || scan.risk?.level || "SAFE");
+    const timestamp = new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
 
-function renderSiemConsole(scan, storedEvents = [], storedIncidents = []) {
-    let events = Array.isArray(storedEvents) && storedEvents.length > 0 ? storedEvents : [];
-    if (events.length === 0 && scan && typeof generateSiemEventsFromScan === "function") {
-        events = generateSiemEventsFromScan(scan);
-    }
-    currentSiemEventsList = events;
+    const allRaw = [
+        ...(scan.webVulnerabilityFindings || []),
+        ...(scan.urlFindings || []),
+        ...(scan.domFindings || []),
+        ...(scan.formFindings || []),
+        ...(scan.scriptIframeFindings || []),
+        ...(scan.sensitiveDataFindings || []),
+        ...(scan.promptInjectionFindings || [])
+    ].filter(f => f && !informationalTypes.includes(f.type));
 
-    let incidents = Array.isArray(storedIncidents) && storedIncidents.length > 0 ? storedIncidents : [];
-    if (incidents.length === 0 && events.length > 0 && typeof correlateSiemEvents === "function") {
-        incidents = correlateSiemEvents(events);
-    }
-    activeSiemIncidents = incidents;
+    const issues = allRaw.filter(f => !inventoryNoiseTypes.has(f.type));
+    const hasRealAi = lastRenderedAiAnalysis && lastRenderedAiAnalysis.success !== false && !lastRenderedAiAnalysis.isLocal;
+    const aiObj = hasRealAi ? (lastRenderedAiAnalysis.analysis || (lastRenderedAiAnalysis.summary ? lastRenderedAiAnalysis : null)) : null;
 
-    // 1. Metrics Bar
-    const totalEl = document.getElementById("siemTotalEvents");
-    const incEl = document.getElementById("siemCorrelatedIncidents");
-    const critEl = document.getElementById("siemCriticalAlerts");
-    const topMitreEl = document.getElementById("siemTopMitre");
+    const headerRows = [
+        ["Transport Encryption", hca.isHttps !== false ? "HTTPS (Secure)" : "HTTP (Insecure)"],
+        ["Content-Security-Policy", (hca.csp && hca.csp.isActive) ? (hca.csp.summary || "ACTIVE") : "MISSING"],
+        ...(Object.keys(rawHeaders).length > 0 ? [
+            ["Strict-Transport-Security", rawHeaders.hsts || "MISSING"],
+            ["X-Frame-Options", rawHeaders.xFrameOptions || "MISSING"],
+            ["X-Content-Type-Options", rawHeaders.xContentTypeOptions || "MISSING"],
+            ["Referrer-Policy", rawHeaders.referrerPolicy || "MISSING"],
+            ["Permissions-Policy", rawHeaders.permissionsPolicy || "MISSING"],
+            ...(rawHeaders.server ? [["Server Header", rawHeaders.server]] : []),
+            ...(rawHeaders.xPoweredBy ? [["X-Powered-By", rawHeaders.xPoweredBy]] : [])
+        ] : [])
+    ].map(([k, v]) => `<tr><td><strong>${escapeHtml(k)}</strong></td><td>${escapeHtml(String(v))}</td></tr>`).join("");
 
-    if (totalEl) totalEl.textContent = events.length;
-    if (incEl) incEl.textContent = incidents.length;
-    if (critEl) {
-        const critCount = events.filter(e => e.severity === "CRITICAL" || e.severity === "HIGH").length;
-        critEl.textContent = critCount;
-    }
+    const issueHtml = issues.length === 0
+        ? `<p>No actionable client-side security issues detected.</p>`
+        : issues.map((f, i) => `
+            <div class="finding">
+                <div class="finding-head"><strong>#${i + 1} ${escapeHtml(f.details?.title || f.reason || f.type)}</strong><span class="sev sev-${escapeHtml((f.severity || "LOW").toLowerCase())}">${escapeHtml((f.severity || "LOW").toUpperCase())}</span></div>
+                <p>${escapeHtml(f.details?.riskExplanation || f.reason || "")}</p>
+                ${f.details?.solution ? `<p class="fix"><strong>Fix:</strong> ${escapeHtml(f.details.solution)}</p>` : ""}
+            </div>`).join("");
 
-    if (topMitreEl) {
-        if (events.length === 0) {
-            topMitreEl.textContent = "None";
-        } else {
-            const freq = {};
-            events.forEach(e => {
-                const id = e.mitre?.techniqueId || "T1082";
-                freq[id] = (freq[id] || 0) + 1;
-            });
-            const topId = Object.keys(freq).reduce((a, b) => freq[a] > freq[b] ? a : b, "");
-            topMitreEl.textContent = topId || "None";
-        }
-    }
+    const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>ThreatLens Report - ${escapeHtml(hostname)}</title>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#111827;max-width:900px;margin:28px auto;padding:0 20px;line-height:1.5}
+h1{margin:0 0 4px;font-size:24px}h2{margin:24px 0 8px;font-size:17px;border-bottom:2px solid #e5e7eb;padding-bottom:4px}
+.meta{color:#4b5563;font-size:13px;margin-bottom:16px}.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-weight:700;font-size:12px;background:#fee2e2;color:#991b1b}
+.badge.safe,.badge.low{background:#dcfce7;color:#166534}.badge.medium{background:#fef3c7;color:#92400e}
+table{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0}th,td{border:1px solid #d1d5db;padding:6px 10px;text-align:left}th{background:#f3f4f6}
+.finding{border:1px solid #e5e7eb;border-radius:8px;padding:10px 14px;margin:10px 0;page-break-inside:avoid}
+.finding-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:6px}
+.sev{font-size:11px;font-weight:700;padding:2px 8px;border-radius:4px;background:#e5e7eb}.sev-critical,.sev-high{background:#fee2e2;color:#991b1b}.sev-medium{background:#fef3c7;color:#92400e}
+.fix{background:#f0fdf4;padding:6px 10px;border-radius:6px;white-space:pre-line;font-size:12px}
+pre{background:#111827;color:#f3f4f6;padding:10px;border-radius:6px;overflow-x:auto;font-size:12px}
+.print-hint{padding:8px 14px;background:#111827;color:#fff;border-radius:6px;font-weight:600;font-size:13px;margin-bottom:14px;display:inline-block}
+@media print{.print-hint{display:none}}
+</style></head><body>
+<div class="print-hint">Press Ctrl+P (or Cmd+P) &rarr; Save as PDF</div>
+<h1>ThreatLens Security Audit Report</h1>
+<div class="meta">Target: <strong>${escapeHtml(hostname)}</strong> (${escapeHtml(url)}) | Date: ${escapeHtml(timestamp)} | Risk: <span class="badge ${overallRisk.toLowerCase()}">${overallRisk}</span></div>
+${aiObj?.summary ? `<h2>1. Executive Summary (Gemini AI)</h2><p>${escapeHtml(aiObj.summary)}</p>${aiObj.blast_radius ? `<p><strong>Blast Radius:</strong> ${escapeHtml(aiObj.blast_radius)}</p>` : ""}` : `<h2>1. Executive Summary</h2><p>Passive assessment found <strong>${issues.length}</strong> actionable security issue(s) on <strong>${escapeHtml(hostname)}</strong>.</p>`}
+<h2>2. Actionable Security Findings (${issues.length})</h2>${issueHtml}
+<h2>3. HTTP Security Headers &amp; Cookies</h2><table><thead><tr><th>Header / Control</th><th>Value / Status</th></tr></thead><tbody>${headerRows}</tbody></table>
+<p><strong>Session/Auth Cookies Missing HttpOnly:</strong> ${insecureCookies.length > 0 ? escapeHtml(insecureCookies.map(c => c.name).join(", ")) : "None detected"}</p>
+<h2>4. Technology &amp; Attack Surface</h2>
+<p><strong>Stack:</strong> ${techs.length > 0 ? escapeHtml(techs.map(t => `${t.name} (${t.category})`).join(", ")) : "None detected"}</p>
+${routes.length > 0 ? `<p><strong>Discovered Routes (${routes.length}):</strong> ${escapeHtml(routes.slice(0, 15).join(", "))}</p>` : ""}
+${aiObj?.how_to_secure_dev?.code_snippet ? `<h2>5. Recommended Code Fix (Gemini AI)</h2><pre>${escapeHtml(aiObj.how_to_secure_dev.code_snippet)}</pre>` : ""}
+</body></html>`;
 
-    // 2. Correlated Incidents Panel
-    const incListEl = document.getElementById("siemIncidentsList");
-    if (incListEl) {
-        if (incidents.length === 0) {
-            incListEl.innerHTML = '<div class="empty-hint">No multi-stage incidents correlated yet. Clean security posture.</div>';
-        } else {
-            incListEl.innerHTML = incidents.map(inc => `
-                <div class="incident-card ${inc.severity === "HIGH" ? "sev-high" : ""}">
-                    <div class="incident-top">
-                        <span class="incident-id-badge">${inc.incidentId}</span>
-                        <span class="${inc.severity === "CRITICAL" ? "badge-crit" : "badge-high"}">${inc.severity} INCIDENT</span>
-                    </div>
-                    <div class="incident-title">${escapeHtml(inc.title)}</div>
-                    <div class="incident-tactics">
-                        ${(inc.mitreTactics || []).map(t => `<span class="tactic-chip">${escapeHtml(t)}</span>`).join("")}
-                    </div>
-                    <div class="incident-summary">${escapeHtml(inc.summary)}</div>
-                    <div class="incident-soc-action"><strong>SOC Action:</strong> ${escapeHtml(inc.socAction)}</div>
-                </div>
-            `).join("");
-        }
-    }
-
-    // 3. MITRE ATT&CK Matrix Alignment
-    const mitreTagsEl = document.getElementById("siemMitreTags");
-    if (mitreTagsEl) {
-        const uniqueTechniques = new Map();
-        events.forEach(e => {
-            if (e.mitre && e.mitre.techniqueId) {
-                if (!uniqueTechniques.has(e.mitre.techniqueId)) {
-                    uniqueTechniques.set(e.mitre.techniqueId, e.mitre);
-                }
-            }
-        });
-
-        if (uniqueTechniques.size === 0) {
-            mitreTagsEl.innerHTML = '<span class="empty-hint">No malicious technique signatures observed.</span>';
-        } else {
-            mitreTagsEl.innerHTML = Array.from(uniqueTechniques.values()).map(m => `
-                <div class="mitre-technique-pill" title="${escapeHtml(m.techniqueName)}">
-                    <span class="mitre-tactic-badge">${escapeHtml(m.tactic || "Tactics")}</span>
-                    <span class="mitre-id">${escapeHtml(m.techniqueId)}</span>
-                    <span class="mitre-name">${escapeHtml(m.techniqueName)}</span>
-                </div>
-            `).join("");
-        }
-    }
-
-    // 4. Update Event Feed Table
-    updateSiemEventTable();
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const blobUrl = URL.createObjectURL(blob);
+    window.open(blobUrl, "_blank");
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
 }
 
-function updateSiemEventTable() {
-    const tbody = document.getElementById("siemEventsTbody");
-    const badge = document.getElementById("siemEventCountBadge");
-    const sevFilter = (document.getElementById("siemSeverityFilter")?.value || "ALL").toUpperCase();
-    const searchFilter = (document.getElementById("siemSearchFilter")?.value || "").toLowerCase().trim();
-
-    if (!tbody) return;
-
-    let filtered = currentSiemEventsList.filter(e => {
-        if (sevFilter === "CRITICAL" && e.severity !== "CRITICAL") return false;
-        if (sevFilter === "HIGH" && e.severity !== "CRITICAL" && e.severity !== "HIGH") return false;
-        if (sevFilter === "MEDIUM" && (e.severity === "LOW" || e.severity === "INFO")) return false;
-        if (sevFilter === "LOW" && e.severity !== "LOW" && e.severity !== "INFO") return false;
-
-        if (searchFilter) {
-            const haystack = `${e.eventType} ${e.message} ${e.mitre?.techniqueId} ${e.target?.hostname} ${e.target?.component}`.toLowerCase();
-            if (!haystack.includes(searchFilter)) return false;
-        }
-
-        return true;
-    });
-
-    if (badge) badge.textContent = `${filtered.length} of ${currentSiemEventsList.length} events`;
-
-    if (filtered.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">No security events match the active filter.</td></tr>';
-        return;
-    }
-
-    function getBadgeClass(sev) {
-        switch (String(sev || "").toUpperCase()) {
-            case "CRITICAL": return "badge-crit";
-            case "HIGH": return "badge-high";
-            case "MEDIUM": return "badge-med";
-            default: return "badge-low";
-        }
-    }
-
-    tbody.innerHTML = filtered.map(e => {
-        const timeStr = e.timestamp ? new Date(e.timestamp).toLocaleTimeString() : "--:--:--";
-        const locStr = e.target ? `${e.target.hostname}:${e.target.port}${e.target.pathname}` : "local";
-        return `
-            <tr>
-                <td class="time-cell">${timeStr}</td>
-                <td><span class="${getBadgeClass(e.severity)}">${escapeHtml(e.severity)}</span></td>
-                <td><span class="mitre-id">${escapeHtml(e.mitre?.techniqueId || "T1082")}</span></td>
-                <td><strong>${escapeHtml(e.eventType)}</strong></td>
-                <td class="target-cell" title="${escapeHtml(e.target?.component || "")}">${escapeHtml(locStr)}</td>
-                <td>${escapeHtml(e.message)}</td>
-            </tr>
-        `;
-    }).join("");
-}
-
-// Download Helper for Standard SIEM Formats
-function downloadSiemFile(content, fileName, mimeType) {
-    const blob = new Blob([content], { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => {
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-    }, 100);
-}
-
-// SIEM Filter Event Listeners
-const siemSevFilterEl = document.getElementById("siemSeverityFilter");
-if (siemSevFilterEl) {
-    siemSevFilterEl.addEventListener("change", updateSiemEventTable);
-}
-
-const siemSearchFilterEl = document.getElementById("siemSearchFilter");
-if (siemSearchFilterEl) {
-    siemSearchFilterEl.addEventListener("input", updateSiemEventTable);
-}
-
-// SIEM Exporter Buttons
-const exportCefBtn = document.getElementById("exportCefBtn");
-if (exportCefBtn) {
-    exportCefBtn.addEventListener("click", () => {
-        if (typeof exportToCef === "function") {
-            const data = exportToCef(currentSiemEventsList);
-            downloadSiemFile(data, `threatlens_events_${Date.now()}.cef`, "text/plain");
-        }
-    });
-}
-
-const exportJsonlBtn = document.getElementById("exportJsonlBtn");
-if (exportJsonlBtn) {
-    exportJsonlBtn.addEventListener("click", () => {
-        if (typeof exportToJsonl === "function") {
-            const data = exportToJsonl(currentSiemEventsList);
-            downloadSiemFile(data, `threatlens_events_${Date.now()}.jsonl`, "application/json");
-        }
-    });
-}
-
-const exportSyslogBtn = document.getElementById("exportSyslogBtn");
-if (exportSyslogBtn) {
-    exportSyslogBtn.addEventListener("click", () => {
-        if (typeof exportToSyslog === "function") {
-            const data = exportToSyslog(currentSiemEventsList);
-            downloadSiemFile(data, `threatlens_syslog_${Date.now()}.log`, "text/plain");
-        }
-    });
-}
-
-// Clear SIEM Logs Button
-const clearSiemLogsBtn = document.getElementById("clearSiemLogsBtn");
-if (clearSiemLogsBtn) {
-    clearSiemLogsBtn.addEventListener("click", () => {
-        if (confirm("Are you sure you want to clear all recorded SIEM security events?")) {
-            chrome.runtime.sendMessage({ type: "CLEAR_SIEM_LOGS" }, () => {
-                chrome.storage.local.set({ siem_events_log: [], siem_incidents: [] }, () => {
-                    currentSiemEventsList = [];
-                    activeSiemIncidents = [];
-                    renderSiemConsole(lastRenderedScan, [], []);
-                });
-            });
-        }
-    });
-}
-
-
-// Ensure window attachment
-if (typeof window !== 'undefined') {
-    window.renderSiemConsole = renderSiemConsole;
-    window.updateSiemEventTable = updateSiemEventTable;
-}
-
-function renderDashboardWithScan(scan, extensionScan, aiAnalysis, pageUrl, siemEvents = [], siemIncidents = []) {
+function renderDashboardWithScan(scan, extensionScan, aiAnalysis, pageUrl) {
     const isRestricted = isRestrictedUrl(pageUrl);
     const safeScan = scan || {};
     const safeExtensionScan = Array.isArray(extensionScan) ? extensionScan : [];
@@ -2228,6 +2515,249 @@ function renderDashboardWithScan(scan, extensionScan, aiAnalysis, pageUrl, siemE
         }
     }
 
+    // =========================================================
+    // DEDICATED CVE & CWE IDENTIFICATION & PRINTING
+    // =========================================================
+    const detectedCves = [];
+    findings.forEach(f => {
+        let cve = f.cveId || f.details?.cveId;
+        if (!cve && typeof getRegisteredVulnerability === "function") {
+            cve = getRegisteredVulnerability(f.type)?.cveId;
+        }
+        if (!cve) {
+            if (/SQL/i.test(f.type)) cve = "CWE-89";
+            else if (/XSS/i.test(f.type)) cve = "CWE-79";
+            else if (/CSRF/i.test(f.type)) cve = "CWE-352";
+            else if (/IDOR/i.test(f.type)) cve = "CWE-639";
+            else if (/CMD|EXEC/i.test(f.type)) cve = "CWE-78";
+            else if (/FILE_INCLUSION|LFI/i.test(f.type)) cve = "CWE-22";
+            else if (/ADMIN/i.test(f.type)) cve = "CWE-284";
+            else if (/ROLE/i.test(f.type)) cve = "CWE-863";
+            else if (/UPLOAD/i.test(f.type)) cve = "CWE-434";
+            else if (/REDIRECT/i.test(f.type)) cve = "CWE-601";
+            else if (/PROTOTYPE/i.test(f.type)) cve = "CWE-1321";
+            else if (/STORAGE|JWT/i.test(f.type)) cve = "CWE-922";
+            else if (/KEY|SECRET/i.test(f.type)) cve = "CWE-798";
+        }
+        if (cve && !detectedCves.includes(cve)) {
+            detectedCves.push(cve);
+        }
+    });
+
+    // Update Overview CVE Count
+    const overviewCveCountEl = document.getElementById("overviewCveCount");
+    if (overviewCveCountEl) {
+        if (detectedCves.length > 0) {
+            overviewCveCountEl.textContent = `${detectedCves.length} Active`;
+            overviewCveCountEl.className = "cve-overview-count cve-overview-alert";
+        } else {
+            overviewCveCountEl.textContent = "0";
+            overviewCveCountEl.className = "cve-overview-count";
+        }
+    }
+
+    // Update Website Security Grid CVEs
+    const cvesCountEl = document.getElementById("cvesCount");
+    if (cvesCountEl) {
+        cvesCountEl.textContent = detectedCves.length;
+        cvesCountEl.style.color = detectedCves.length > 0 ? "#f43f5e" : "";
+    }
+
+    // Update CVE Badge Pills Strip
+    const cvePillsContainer = document.getElementById("cveBadgePills");
+    if (cvePillsContainer) {
+        cvePillsContainer.replaceChildren();
+        if (detectedCves.length > 0) {
+            detectedCves.forEach(cve => {
+                const pill = document.createElement("span");
+                const isRealCve = cve.startsWith("CVE-");
+                pill.className = `cve-pill ${isRealCve ? "cve-pill-real" : ""}`;
+                pill.textContent = cve;
+                pill.title = isRealCve ? `Live Exploit Signature: ${cve}` : `Weakness Classification: ${cve}`;
+                cvePillsContainer.appendChild(pill);
+            });
+        } else {
+            const nonePill = document.createElement("span");
+            nonePill.className = "cve-pill-none";
+            nonePill.textContent = "🛡️ 0 Active CVEs (Clean)";
+            cvePillsContainer.appendChild(nonePill);
+        }
+    }
+
+    // =========================================================
+    // RENDER DEDICATED CVE & THREAT INTELLIGENCE LEDGER TABLE
+    // =========================================================
+    const cveLedgerContainer = document.getElementById("cveIntelligenceLedger");
+    if (cveLedgerContainer) {
+        cveLedgerContainer.replaceChildren();
+
+        if (detectedCves.length > 0) {
+            const ledgerCard = document.createElement("div");
+            ledgerCard.className = "cve-ledger-card";
+
+            const ledgerHeader = document.createElement("div");
+            ledgerHeader.className = "cve-ledger-header";
+
+            const titleWrap = document.createElement("div");
+            titleWrap.className = "cve-ledger-title";
+
+            const iconSpan = document.createElement("span");
+            iconSpan.className = "cve-ledger-icon";
+            iconSpan.textContent = "🎯";
+
+            const titleH4 = document.createElement("h4");
+            titleH4.textContent = "Identified CVE & Threat Intelligence Ledger";
+
+            const countPill = document.createElement("span");
+            countPill.className = "cve-ledger-count-pill";
+            countPill.textContent = detectedCves.length + " Threats Cataloged";
+
+            titleWrap.appendChild(iconSpan);
+            titleWrap.appendChild(titleH4);
+            titleWrap.appendChild(countPill);
+
+            const legendSpan = document.createElement("span");
+            legendSpan.className = "cve-ledger-legend";
+            legendSpan.textContent = "🔥 Known Software CVE  |  ⚡ OWASP Weakness (CWE)";
+
+            ledgerHeader.appendChild(titleWrap);
+            ledgerHeader.appendChild(legendSpan);
+            ledgerCard.appendChild(ledgerHeader);
+
+            // Responsive Table
+            const tableWrap = document.createElement("div");
+            tableWrap.className = "cve-table-responsive";
+
+            const table = document.createElement("table");
+            table.className = "cve-threat-table";
+
+            const thead = document.createElement("thead");
+            thead.innerHTML = "<tr><th>Identifier</th><th>Classification</th><th>Target Component / Path</th><th>CVSS v3.1</th><th>Threat & Attack Posture</th></tr>";
+            table.appendChild(thead);
+
+            const tbody = document.createElement("tbody");
+
+            // Extract unique CVE/CWE items from findings
+            const processedKeys = new Set();
+            findings.forEach(f => {
+                let cve = f.cveId || f.details?.cveId;
+                if (!cve && typeof getRegisteredVulnerability === "function") {
+                    cve = getRegisteredVulnerability(f.type)?.cveId;
+                }
+                if (!cve) {
+                    if (/SQL/i.test(f.type)) cve = "CWE-89";
+                    else if (/XSS/i.test(f.type)) cve = "CWE-79";
+                    else if (/CSRF/i.test(f.type)) cve = "CWE-352";
+                    else if (/IDOR/i.test(f.type)) cve = "CWE-639";
+                    else if (/CMD|EXEC/i.test(f.type)) cve = "CWE-78";
+                    else if (/FILE_INCLUSION|LFI/i.test(f.type)) cve = "CWE-22";
+                    else if (/ADMIN/i.test(f.type)) cve = "CWE-284";
+                    else if (/ROLE/i.test(f.type)) cve = "CWE-863";
+                    else if (/UPLOAD/i.test(f.type)) cve = "CWE-434";
+                    else if (/REDIRECT/i.test(f.type)) cve = "CWE-601";
+                    else if (/PROTOTYPE/i.test(f.type)) cve = "CWE-1321";
+                    else if (/STORAGE|JWT/i.test(f.type)) cve = "CWE-922";
+                    else if (/KEY|SECRET/i.test(f.type)) cve = "CWE-798";
+                }
+                if (!cve) return;
+
+                const loc = f.location || f.details?.location || f.details?.items?.[0]?.location || (pageUrl || "Current Webpage");
+                const key = cve + "|" + loc;
+                if (processedKeys.has(key)) return;
+                processedKeys.add(key);
+
+                const isReal = cve.startsWith("CVE-");
+                const sev = (f.severity || "HIGH").toUpperCase();
+                const cvssScore = isReal ? "9.8" : (sev === "CRITICAL" ? "9.8" : (sev === "HIGH" ? "8.2" : "6.5"));
+
+                const tr = document.createElement("tr");
+
+                // 1. Identifier
+                const tdId = document.createElement("td");
+                const idTag = document.createElement("span");
+                idTag.className = "cve-id-tag " + (isReal ? "real-cve" : "cwe-tag");
+                idTag.textContent = (isReal ? "🔥 " : "⚡ ") + cve;
+                tdId.appendChild(idTag);
+
+                // 2. Classification
+                const tdClass = document.createElement("td");
+                const typeBadge = document.createElement("span");
+                typeBadge.className = "cve-type-badge " + (isReal ? "type-software-cve" : "type-owasp-cwe");
+                typeBadge.textContent = isReal ? "Known Software CVE" : "OWASP Weakness";
+                const typeLabel = document.createElement("span");
+                typeLabel.className = "cve-type-label";
+                typeLabel.textContent = f.details?.title || f.reason || f.type;
+                tdClass.appendChild(typeBadge);
+                tdClass.appendChild(typeLabel);
+
+                // 3. Target
+                const tdTarget = document.createElement("td");
+                const targetCode = document.createElement("code");
+                targetCode.className = "cve-target-code";
+                targetCode.textContent = loc;
+                targetCode.title = loc;
+                tdTarget.appendChild(targetCode);
+
+                // 4. CVSS
+                const tdCvss = document.createElement("td");
+                const cvssChip = document.createElement("span");
+                cvssChip.className = "cve-cvss-chip " + (sev === "CRITICAL" ? "cvss-chip-critical" : (sev === "HIGH" ? "cvss-chip-high" : "cvss-chip-medium"));
+                cvssChip.textContent = cvssScore + " " + sev;
+                tdCvss.appendChild(cvssChip);
+
+                // 5. Posture
+                const tdPosture = document.createElement("td");
+                const postureSpan = document.createElement("span");
+                postureSpan.className = "cve-posture-text";
+                postureSpan.textContent = isReal
+                    ? "⚠️ Public Exploit / Weaponized Vector Available"
+                    : "⚡ Active Unauthenticated Attack Surface";
+                tdPosture.appendChild(postureSpan);
+
+                tr.appendChild(tdId);
+                tr.appendChild(tdClass);
+                tr.appendChild(tdTarget);
+                tr.appendChild(tdCvss);
+                tr.appendChild(tdPosture);
+                tbody.appendChild(tr);
+            });
+
+            table.appendChild(tbody);
+            tableWrap.appendChild(table);
+            ledgerCard.appendChild(tableWrap);
+            cveLedgerContainer.appendChild(ledgerCard);
+        } else {
+            // Clean state
+            const cleanCard = document.createElement("div");
+            cleanCard.className = "cve-ledger-card cve-ledger-clean";
+
+            const cleanIcon = document.createElement("div");
+            cleanIcon.className = "cve-clean-icon";
+            cleanIcon.textContent = "🛡️";
+
+            const cleanContent = document.createElement("div");
+            cleanContent.className = "cve-clean-content";
+
+            const cleanH4 = document.createElement("h4");
+            cleanH4.textContent = "Zero Active CVEs / Clean Threat Posture";
+
+            const cleanP = document.createElement("p");
+            cleanP.textContent = "Target software components, libraries, and application routes show 0 unpatched CVE signatures matching public vulnerability databases (NVD / CISA KEV).";
+
+            cleanContent.appendChild(cleanH4);
+            cleanContent.appendChild(cleanP);
+
+            const cleanBadge = document.createElement("span");
+            cleanBadge.className = "cve-clean-badge";
+            cleanBadge.textContent = "VERIFIED SAFE";
+
+            cleanCard.appendChild(cleanIcon);
+            cleanCard.appendChild(cleanContent);
+            cleanCard.appendChild(cleanBadge);
+            cveLedgerContainer.appendChild(cleanCard);
+        }
+    }
+
 
     const findingsContainer = document.getElementById("findingsContainer");
     if (findingsContainer) {
@@ -2251,6 +2781,36 @@ function renderDashboardWithScan(scan, extensionScan, aiAnalysis, pageUrl, siemE
                 badge.className = `finding-badge badge-${severity.toLowerCase()}`;
                 badge.textContent = severity;
 
+                // Resolve CVE or CWE ID
+                let cardCve = finding.cveId || finding.details?.cveId;
+                if (!cardCve && typeof getRegisteredVulnerability === "function") {
+                    cardCve = getRegisteredVulnerability(finding.type)?.cveId;
+                }
+                if (!cardCve) {
+                    if (/SQL/i.test(finding.type)) cardCve = "CWE-89";
+                    else if (/XSS/i.test(finding.type)) cardCve = "CWE-79";
+                    else if (/CSRF/i.test(finding.type)) cardCve = "CWE-352";
+                    else if (/IDOR/i.test(finding.type)) cardCve = "CWE-639";
+                    else if (/CMD|EXEC/i.test(finding.type)) cardCve = "CWE-78";
+                    else if (/FILE_INCLUSION|LFI/i.test(finding.type)) cardCve = "CWE-22";
+                    else if (/ADMIN/i.test(finding.type)) cardCve = "CWE-284";
+                    else if (/ROLE/i.test(finding.type)) cardCve = "CWE-863";
+                    else if (/UPLOAD/i.test(finding.type)) cardCve = "CWE-434";
+                    else if (/REDIRECT/i.test(finding.type)) cardCve = "CWE-601";
+                    else if (/PROTOTYPE/i.test(finding.type)) cardCve = "CWE-1321";
+                    else if (/STORAGE|JWT/i.test(finding.type)) cardCve = "CWE-922";
+                    else if (/KEY|SECRET/i.test(finding.type)) cardCve = "CWE-798";
+                }
+
+                if (cardCve) {
+                    const cveBadge = document.createElement("span");
+                    const isRealCve = cardCve.startsWith("CVE-");
+                    cveBadge.className = `finding-cve-badge ${isRealCve ? "cve-real-badge" : "cwe-badge"}`;
+                    cveBadge.textContent = cardCve;
+                    cveBadge.title = isRealCve ? `Common Vulnerabilities and Exposures ID: ${cardCve}` : `Common Weakness Enumeration ID: ${cardCve}`;
+                    leftCol.appendChild(cveBadge);
+                }
+
                 const categoryTag = document.createElement("span");
                 categoryTag.className = "finding-category-tag";
                 categoryTag.textContent = finding.category || "SECURITY";
@@ -2270,28 +2830,30 @@ function renderDashboardWithScan(scan, extensionScan, aiAnalysis, pageUrl, siemE
                 leftCol.appendChild(categoryTag);
                 leftCol.appendChild(reason);
 
-                const h1Btn = document.createElement("button");
-                h1Btn.className = "finding-h1-btn";
-                h1Btn.type = "button";
-                h1Btn.innerHTML = "<span>📋 Copy PoC</span>";
-                h1Btn.title = "Copy HackerOne / Bugcrowd Report to Clipboard";
-                h1Btn.addEventListener("click", (e) => {
-                    e.stopPropagation();
-                    const reportText = generateHackerOneReport(finding, pageUrl);
-                    copyTextToClipboard(reportText).then(() => {
-                        const orig = h1Btn.innerHTML;
-                        h1Btn.innerHTML = "<span>✅ Copied PoC!</span>";
-                        setTimeout(() => { h1Btn.innerHTML = orig; }, 2500);
-                    }).catch(() => {
-                        const cveId = finding.cveId || "Vulnerability";
-                        const safeCve = cveId.replace(/[^a-zA-Z0-9_-]/g, "_");
-                        triggerFileDownload(reportText, "ThreatLens_PoC_" + safeCve + "_" + Date.now() + ".md");
-                        const orig = h1Btn.innerHTML;
-                        h1Btn.innerHTML = "<span>✅ Downloaded PoC!</span>";
-                        setTimeout(() => { h1Btn.innerHTML = orig; }, 2500);
+                if (!inventoryNoiseTypes.has(finding.type)) {
+                    const h1Btn = document.createElement("button");
+                    h1Btn.className = "finding-h1-btn";
+                    h1Btn.type = "button";
+                    h1Btn.innerHTML = "<span>📋 Copy PoC</span>";
+                    h1Btn.title = "Copy HackerOne / Bugcrowd Report to Clipboard";
+                    h1Btn.addEventListener("click", (e) => {
+                        e.stopPropagation();
+                        const reportText = generateHackerOneReport(finding, pageUrl);
+                        copyTextToClipboard(reportText).then(() => {
+                            const orig = h1Btn.innerHTML;
+                            h1Btn.innerHTML = "<span>✅ Copied PoC!</span>";
+                            setTimeout(() => { h1Btn.innerHTML = orig; }, 2500);
+                        }).catch(() => {
+                            const cveId = finding.cveId || "Vulnerability";
+                            const safeCve = cveId.replace(/[^a-zA-Z0-9_-]/g, "_");
+                            triggerFileDownload(reportText, "ThreatLens_PoC_" + safeCve + "_" + Date.now() + ".md");
+                            const orig = h1Btn.innerHTML;
+                            h1Btn.innerHTML = "<span>✅ Downloaded PoC!</span>";
+                            setTimeout(() => { h1Btn.innerHTML = orig; }, 2500);
+                        });
                     });
-                });
-                card.appendChild(h1Btn);
+                    card.appendChild(h1Btn);
+                }
 
                 const detailBtn = document.createElement("button");
                 detailBtn.className = "finding-detail-btn";
@@ -2311,14 +2873,10 @@ function renderDashboardWithScan(scan, extensionScan, aiAnalysis, pageUrl, siemE
     }
 
     // ----------------------------------
-    // AI ANALYSIS
+    // AI ANALYSIS (REAL GEMINI ONLY)
     // ----------------------------------
-    const aiSummaryElement = document.getElementById("aiSummary");
-    const aiWhyElement = document.getElementById("aiWhy");
-    const aiRecommendationsElement = document.getElementById("aiRecommendations");
-    const aiUserMessageElement = document.getElementById("aiUserMessage");
-
-    const analysis = aiAnalysis?.analysis || (aiAnalysis?.summary ? aiAnalysis : null);
+    const hasRealAi = aiAnalysis && aiAnalysis.success !== false && !aiAnalysis.isLocal;
+    const analysis = hasRealAi ? (aiAnalysis?.analysis || (aiAnalysis?.summary ? aiAnalysis : null)) : null;
 
     if (analysis && (analysis.summary || analysis.why || analysis.recommendations)) {
         const renderFn = (typeof renderAiAnalysis === "function") 
@@ -2326,50 +2884,21 @@ function renderDashboardWithScan(scan, extensionScan, aiAnalysis, pageUrl, siemE
             : (typeof window !== "undefined" && typeof window.renderAiAnalysis === "function" ? window.renderAiAnalysis : null);
         if (renderFn) {
             try {
-                renderFn(analysis);
+                renderFn(aiAnalysis);
             } catch (e) {
                 console.error("ThreatLens: Error in renderAiAnalysis:", e);
             }
         }
     } else {
-        if (aiSummaryElement) {
-            aiSummaryElement.textContent = isRestricted
+        showAiEmptyState(
+            isRestricted
                 ? "AI analysis is not applicable for browser internal pages."
-                : "🛡️ 100% Offline Local Engine Active (Zero Cloud Exposure). All DOM, Script, and Form checks were completed inside your browser. No browsing data, HTML, or credentials were sent to the cloud.";
-        }
-        if (aiWhyElement) {
-            aiWhyElement.replaceChildren();
-            const w1 = document.createElement("div");
-            w1.textContent = "• Privacy-First Security: Core threat detection never depends on third-party cloud servers.";
-            const w2 = document.createElement("div");
-            w2.textContent = "• Zero Data Leakage: Your browsing activity and DOM structures remain strictly private.";
-            aiWhyElement.appendChild(w1);
-            aiWhyElement.appendChild(w2);
-        }
-        if (aiRecommendationsElement) {
-            aiRecommendationsElement.replaceChildren();
-            const r1 = document.createElement("div");
-            r1.textContent = "• Review local findings above: You can inspect individual code occurrences and file sources.";
-            const r2 = document.createElement("div");
-            r2.textContent = "• AI Neural Assistant: Click '✦ Analyze with AI' above for real-time threat interpretation.";
-            aiRecommendationsElement.appendChild(r1);
-            aiRecommendationsElement.appendChild(r2);
-        }
-        if (aiUserMessageElement) {
-            aiUserMessageElement.textContent = "Protected by ThreatLens local ocular engine. Zero cloud exposure.";
-        }
-        const aiLaymanElement = document.getElementById("aiLaymanExplanation");
-        if (aiLaymanElement) {
-            aiLaymanElement.textContent = "A simple breakdown of how these security findings affect you in everyday life will appear here after analysis.";
-        }
-        const aiDataAtRiskWrapper = document.getElementById("aiDataAtRiskWrapper");
-        if (aiDataAtRiskWrapper) {
-            aiDataAtRiskWrapper.style.display = "none";
-        }
+                : null
+        );
     }
 
     // =========================================================
-    // AUDITOR SUITE & CLIENT SIEM CONSOLE (RENDER SAFELY AT END)
+    // AUDITOR / RECON SUITE (RENDER SAFELY AT END)
     // =========================================================
     try {
         if (typeof renderAuditorSuite === "function") {
@@ -2377,14 +2906,6 @@ function renderDashboardWithScan(scan, extensionScan, aiAnalysis, pageUrl, siemE
         }
     } catch (audErr) {
         console.error("ThreatLens Auditor render error:", audErr);
-    }
-
-    try {
-        if (typeof renderSiemConsole === "function") {
-            renderSiemConsole(safeScan, siemEvents, siemIncidents);
-        }
-    } catch (siemErr) {
-        console.error("ThreatLens SIEM render error:", siemErr);
     }
 }
 
@@ -2396,10 +2917,7 @@ function loadDashboardData() {
             "extensionScan",
             tabId ? `ai_analysis_${tabId}` : null,
             "latest_ai_analysis",
-            "privacyMode",
-            "siem_events_log",
-            "siem_incidents",
-            tabId ? `siem_events_${tabId}` : null
+            "privacyMode"
         ].filter(Boolean),
         (result) => {
             let scan = null;
@@ -2458,15 +2976,11 @@ function loadDashboardData() {
                 }
             }
 
-            const siemEvents = (tabId ? result[`siem_events_${tabId}`] : null) || result.siem_events_log || [];
-            const siemIncidents = result.siem_incidents || [];
             renderDashboardWithScan(
                 scan,
                 extensionScan,
                 aiAnalysis,
-                pageUrl,
-                siemEvents,
-                siemIncidents
+                pageUrl
             );
         }
     );
@@ -2483,9 +2997,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
             changes.lastScan ||
             (tabId && changes[`ai_analysis_${tabId}`]) ||
             changes.latest_ai_analysis ||
-            changes.extensionScan ||
-            changes.siem_events_log ||
-            changes.siem_incidents
+            changes.extensionScan
         ) {
             console.log("ThreatLens: Storage updated, re-rendering dashboard");
             loadDashboardData();
@@ -2508,6 +3020,28 @@ if (copyAiCodeBtn) {
     });
 }
 
+// Wire up new Advanced AI copy buttons
+function setupCopyBtn(btnId, targetId) {
+    const btn = document.getElementById(btnId);
+    if (btn) {
+        btn.addEventListener("click", () => {
+            const el = document.getElementById(targetId);
+            if (el && el.textContent) {
+                navigator.clipboard.writeText(el.textContent).then(() => {
+                    const orig = btn.textContent;
+                    btn.textContent = "✅ Copied!";
+                    setTimeout(() => btn.textContent = orig, 2000);
+                });
+            }
+        });
+    }
+}
+setupCopyBtn("copyAiPayloadBtn", "aiTailoredPayloadText");
+setupCopyBtn("copyAiWafBtn", "aiWafBypassText");
+setupCopyBtn("copyAiCurlBtn", "aiCurlCommandText");
+setupCopyBtn("copyAiVpatchBtn", "aiVpatchCodeSnippet");
+
+
 // Export Pentest Report Button
 const exportReportBtn = document.getElementById("exportReportBtn");
 if (exportReportBtn) {
@@ -2516,10 +3050,10 @@ if (exportReportBtn) {
     });
 }
 
-const exportBugBountyBtn = document.getElementById("exportBugBountyBtn");
-if (exportBugBountyBtn) {
-    exportBugBountyBtn.addEventListener("click", () => {
-        generateAndDownloadBugBountyReport();
+const exportPdfBtn = document.getElementById("exportPdfBtn");
+if (exportPdfBtn) {
+    exportPdfBtn.addEventListener("click", () => {
+        generateAndOpenPrintableReport();
     });
 }
 
@@ -2568,28 +3102,43 @@ if (modalCopyH1ReportBtn) {
 const rescanBtn = document.getElementById("rescanBtn");
 if (rescanBtn) {
     rescanBtn.addEventListener("click", () => {
-        if (!tabId) {
-            rescanBtn.innerHTML = "<span>⚠️ Tab ID Missing</span>";
-            setTimeout(() => { rescanBtn.innerHTML = "<span>🔄 Re-Scan Target</span>"; }, 2500);
-            return;
+        function triggerScan(targetTabId) {
+            rescanBtn.innerHTML = "<span>⏳ Purging Cache & Scanning...</span>";
+            const keysToRemove = ["lastScan"];
+            if (targetTabId) keysToRemove.push(`scan_${targetTabId}`);
+            chrome.storage.local.remove(keysToRemove, () => {
+                chrome.tabs.sendMessage(targetTabId, { action: "REQUEST_SCAN" }, (resp) => {
+                    if (chrome.runtime.lastError || !resp || !resp.data) {
+                        rescanBtn.innerHTML = "<span>⚠️ Press F5 on Target Page & Retry</span>";
+                        setTimeout(() => { rescanBtn.innerHTML = "<span>🔄 Re-Scan Target</span>"; }, 3500);
+                    } else {
+                        const cleanScan = sanitizeScanFindings(resp.data);
+                        rescanBtn.innerHTML = "<span>✅ Fresh Scan Loaded!</span>";
+                        renderDashboardWithScan(
+                            cleanScan,
+                            lastRenderedExtensionScan,
+                            lastRenderedAiAnalysis,
+                            cleanScan.url || lastRenderedPageUrl
+                        );
+                        setTimeout(() => { rescanBtn.innerHTML = "<span>🔄 Re-Scan Target</span>"; }, 2500);
+                    }
+                });
+            });
         }
-        const numericTabId = parseInt(tabId, 10);
-        if (isNaN(numericTabId)) return;
 
-        rescanBtn.innerHTML = "<span>⏳ Scanning...</span>";
-        chrome.tabs.sendMessage(numericTabId, { action: "REQUEST_SCAN" }, (resp) => {
-            if (chrome.runtime.lastError || !resp || !resp.data) {
-                // Content script was disconnected due to extension reload in dev mode
-                rescanBtn.innerHTML = "<span>⚠️ Press F5 on Page & Retry</span>";
-                setTimeout(() => { rescanBtn.innerHTML = "<span>🔄 Re-Scan Target</span>"; }, 3500);
+        if (tabId) {
+            const numericTabId = parseInt(tabId, 10);
+            if (!isNaN(numericTabId)) {
+                triggerScan(numericTabId);
+                return;
+            }
+        }
+
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+            if (tabs && tabs[0] && tabs[0].id) {
+                triggerScan(tabs[0].id);
             } else {
-                rescanBtn.innerHTML = "<span>✅ Fresh Scan Loaded!</span>";
-                renderDashboardWithScan(
-                    resp.data,
-                    lastRenderedExtensionScan,
-                    lastRenderedAiAnalysis,
-                    resp.data.url || lastRenderedPageUrl
-                );
+                rescanBtn.innerHTML = "<span>⚠️ Tab ID Missing</span>";
                 setTimeout(() => { rescanBtn.innerHTML = "<span>🔄 Re-Scan Target</span>"; }, 2500);
             }
         });

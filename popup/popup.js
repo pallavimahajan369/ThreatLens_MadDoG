@@ -1,3 +1,66 @@
+// =========================================================
+// UNIVERSAL FALSE POSITIVE SANITIZER & AUTO-PURGE
+// =========================================================
+function isLegacyFalsePositiveFinding(f) {
+    if (!f) return false;
+    if (f.type === "POTENTIAL_SQL_INJECTION_FORM") return true;
+    if (f.type === "REACT_JAVASCRIPT_URL_INJECTION") {
+        const loc = f.location || f.details?.location || f.details?.items?.[0]?.location || "";
+        const prev = f.preview || f.details?.preview || f.details?.items?.[0]?.preview || "";
+        const reason = f.reason || f.details?.reason || f.details?.items?.[0]?.reason || "";
+
+        if (loc === "<a> or <iframe> with javascript: URL") return true;
+        if (/__doPostBack\b/i.test(prev) || /WebForm_\b/i.test(prev) || /void\s*\(\s*0\s*\)/i.test(prev) || /history\.(?:back|go)\b/i.test(prev)) return true;
+
+        const hasDangerousSink = /(?:alert|confirm|prompt|eval|Function|document\.cookie|localStorage|sessionStorage|fetch|XMLHttpRequest|doTransferFunds)\b/i.test(prev) ||
+                                /<[^>]+>|%3C|\bjavascript:/i.test(prev);
+        const hasTaint = /User-controlled parameter is reflected/i.test(reason);
+        if (!hasDangerousSink && !hasTaint) return true;
+    }
+    return false;
+}
+
+function sanitizeScanFindings(scanData) {
+    if (!scanData || !Array.isArray(scanData.webVulnerabilityFindings)) return scanData;
+
+    let modified = false;
+    const filtered = scanData.webVulnerabilityFindings.filter(f => !isLegacyFalsePositiveFinding(f));
+    if (filtered.length !== scanData.webVulnerabilityFindings.length) {
+        modified = true;
+    }
+    scanData.webVulnerabilityFindings = filtered;
+
+    if (scanData.webVulnerabilityFindings.length === 0) {
+        scanData.webVulnerabilityFindings = [{
+            category: "WEB_VULNERABILITY",
+            type: "NO_WEB_VULNERABILITY",
+            severity: "SAFE",
+            reason: "No active client-side web application vulnerabilities detected"
+        }];
+    }
+
+    if (modified && typeof calculateOverallRisk === "function") {
+        const allFindings = [
+            ...(scanData.webVulnerabilityFindings || []),
+            ...(scanData.urlFindings || []),
+            ...(scanData.domFindings || []),
+            ...(scanData.formFindings || []),
+            ...(scanData.scriptIframeFindings || []),
+            ...(scanData.sensitiveDataFindings || []),
+            ...(scanData.promptInjectionFindings || [])
+        ];
+        const recalculated = calculateOverallRisk(allFindings);
+        scanData.risk = recalculated;
+        if (typeof calculateCombinedRisk === "function") {
+            scanData.overallRisk = calculateCombinedRisk(sanitizeRiskLevel(recalculated.level), scanData.installedExtensions || []);
+        } else {
+            scanData.overallRisk = recalculated.level;
+        }
+    }
+
+    return scanData;
+}
+
 
 const informationalTypes = [
     "NO_SUSPICIOUS_DOM_PATTERN",
@@ -191,6 +254,29 @@ document.addEventListener("DOMContentLoaded", () => {
                         if (websiteFindingsElement) {
                             websiteFindingsElement.textContent =
                                 isRestricted ? 0 : actualFindings.length;
+                        }
+
+                        // Display Active CVE in Popup
+                        const cveRow = document.getElementById("cveRow");
+                        const activeCveCountEl = document.getElementById("activeCveCount");
+                        if (cveRow && activeCveCountEl) {
+                            const detectedCves = [];
+                            actualFindings.forEach(f => {
+                                let cve = f.cveId || f.details?.cveId;
+                                if (!cve) {
+                                    if (/SQL/i.test(f.type)) cve = "CWE-89";
+                                    else if (/XSS/i.test(f.type)) cve = "CWE-79";
+                                    else if (/IDOR/i.test(f.type)) cve = "CWE-639";
+                                    else if (/ADMIN/i.test(f.type)) cve = "CWE-284";
+                                }
+                                if (cve && !detectedCves.includes(cve)) detectedCves.push(cve);
+                            });
+                            if (detectedCves.length > 0 && !isRestricted) {
+                                cveRow.style.display = "flex";
+                                activeCveCountEl.textContent = detectedCves.slice(0, 2).join(", ") + (detectedCves.length > 2 ? ` +${detectedCves.length - 2}` : "");
+                            } else {
+                                cveRow.style.display = "none";
+                            }
                         }
 
                         /*

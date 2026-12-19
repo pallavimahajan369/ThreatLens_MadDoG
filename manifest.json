@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ThreatLens",
-  "version": "1.0.16",
+  "version": "1.0.23",
   "description": "ThreatLens - Ocular Web Security browser extension that detects suspicious websites, phishing, risky extensions, sensitive data exposure, and prompt injection threats.",
   "icons": {
     "16": "icons/icon16.png",
@@ -46,7 +46,6 @@
         "content/prompt-injection-security.js",
         "content/risk-engine.js",
         "content/security-auditor.js",
-        "content/siem-engine.js",
         "content/content.js"
       ],
       "run_at": "document_idle"

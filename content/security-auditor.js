@@ -132,7 +132,7 @@ function applyCspMitigations(scan, cspInfo) {
         if (isScriptVuln && cspInfo.isStrictScript) {
             f.severity = "LOW";
             f.isMitigated = true;
-            if (typeof f.reason === "string" && !f.reason.includes("[MITIGATED BY CSP]")) {
+            if (typeof f.reason === "string" && !f.reason.includes("[MITIGATED BY CSP")) {
                 f.reason = `${f.reason} [MITIGATED BY CSP: ${cspInfo.summary}]`;
             }
             if (f.details) {
@@ -152,7 +152,7 @@ function applyCspMitigations(scan, cspInfo) {
         if (type === "DANGEROUS_API" && cspInfo.blocksEval) {
             f.severity = "LOW";
             f.isMitigated = true;
-            if (typeof f.reason === "string" && !f.reason.includes("[MITIGATED BY CSP]")) {
+            if (typeof f.reason === "string" && !f.reason.includes("[MITIGATED BY CSP")) {
                 f.reason = `${f.reason} [MITIGATED BY CSP: 'unsafe-eval' blocked]`;
             }
             if (f.details) {
@@ -244,9 +244,33 @@ function analyzeSecurityAudit() {
         { name: "Joomla", category: "CMS", test: () => /<meta name="generator" content="Joomla/i.test(pageHtml) || /\/media\/jui\//i.test(pageHtml) },
         { name: "Shopify", category: "E-Commerce", test: () => /cdn\.shopify\.com/i.test(pageHtml) || /window\.Shopify/i.test(pageHtml) },
 
-        // Frontend Frameworks
-        { name: "React", category: "Frontend Framework", test: () => typeof window.React !== "undefined" || !!document.querySelector("[data-reactroot], [data-reactid]") || /react(?:\.production|\.development)?\.js/i.test(pageHtml) },
-        { name: "Next.js", category: "Frontend Framework", test: () => !!document.querySelector("#__next") || /_next\/static/i.test(pageHtml) },
+        // Frontend Frameworks (React 16, 17, 18, 19, Next.js, Vite, Webpack)
+        {
+            name: "React",
+            category: "Frontend Framework",
+            test: () => typeof window.React !== "undefined" ||
+                        typeof window.__REACT_DEVTOOLS_GLOBAL_HOOK__ !== "undefined" ||
+                        !!document.querySelector("[data-reactroot], [data-reactid]") ||
+                        (!!document.querySelector("#root, #__next") && (Array.from(document.querySelectorAll("script")).some(s => /(?:react|react-dom|_next\/static)/i.test(s.src || s.textContent || "")) || /react(?:\.production|\.development)?\.js/i.test(pageHtml)))
+        },
+        {
+            name: "Next.js",
+            category: "Frontend Framework",
+            test: () => !!document.querySelector("#__next") ||
+                        !!document.querySelector("script#__NEXT_DATA__") ||
+                        typeof window.__NEXT_DATA__ !== "undefined" ||
+                        /_next\/static/i.test(pageHtml)
+        },
+        {
+            name: "Vite",
+            category: "Build Tool",
+            test: () => /@vite\/client|\/src\/main\.(?:tsx|jsx|ts|js)/i.test(pageHtml) || !!document.querySelector("script[src*='@vite']")
+        },
+        {
+            name: "Webpack",
+            category: "Build Tool",
+            test: () => typeof window.webpackChunk !== "undefined" || typeof window.webpackJsonp !== "undefined" || /webpackJsonp|webpackChunk/i.test(pageHtml)
+        },
         { name: "Vue.js", category: "Frontend Framework", test: () => typeof window.Vue !== "undefined" || !!document.querySelector("[data-v-]") || /vue(?:\.runtime|\.min)?\.js/i.test(pageHtml) },
         { name: "Nuxt.js", category: "Frontend Framework", test: () => !!document.querySelector("#__nuxt") || /_nuxt\//i.test(pageHtml) },
         { name: "Angular", category: "Frontend Framework", test: () => typeof window.angular !== "undefined" || !!document.querySelector("[ng-app], [ng-controller], [ng-version]") || /angular(?:\.min)?\.js/i.test(pageHtml) },
@@ -260,6 +284,7 @@ function analyzeSecurityAudit() {
         // Web Servers & Reverse Proxies
         { name: "Apache HTTP Server", category: "Web Server", test: () => /apache\/(?:2\.[0-9]+)/i.test(bodyText) || /apache server at/i.test(bodyText) },
         { name: "Nginx", category: "Web Server", test: () => /nginx\/(?:1\.[0-9]+)/i.test(bodyText) || /nginx/i.test(bodyText) },
+        { name: "PortSwigger Web Security Academy", category: "Cybersecurity Training Platform", test: () => /web-security-academy\.net/i.test(window.location.hostname || "") || !!document.querySelector("#academyLabHeader, #academyLabBanner, .lab-link") || /PortSwigger Web Security Academy/i.test(document.title || "") },
         { name: "Cloudflare", category: "CDN / WAF", test: () => /cloudflare/i.test(pageHtml) || /__cfduid|cf-ray/i.test(pageHtml) },
 
         // Backend Languages & Runtimes
@@ -325,7 +350,7 @@ function analyzeSecurityAudit() {
     // ==========================================
     // 4. DISCOVERED API ENDPOINTS & ROUTES
     // ==========================================
-    const endpointRegex = /(?:["']|\b)(\/(?:api|v[1-9]|rest|graphql|auth|oauth|users|admin|account|login|dashboard)\/[a-zA-Z0-9_\-\/]+)(?:["']|\b)/g;
+    const endpointRegex = /(?:["']|\b)(\/(?:api|v[1-9]|rest|graphql|auth|oauth|users|admin(?:istrator)?(?:-[a-zA-Z0-9]+)?|account|login|dashboard)(?:\/[a-zA-Z0-9_\-\/]+)?)(?:["']|\b)/gi;
     const discoveredSet = new Set();
 
     // Scan inline scripts and links
@@ -360,18 +385,25 @@ function analyzeSecurityAudit() {
 
     // Cookie Inspection (Cookies accessible by JavaScript lack HttpOnly)
     try {
-        const rawCookies = document.cookie ? document.cookie.split(";") : [];
+        const rawCookies = document.cookie ? document.cookie.split(";").filter(c => c.trim().length > 0) : [];
+        const accessibleNames = [];
+        const sensitiveCookieRegex = /(?:^|[._-])(?:session|sess|phpsessid|jsessionid|aspsessionid|connect\.sid|sid|jwt|token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth|auth[_-]?token|csrftoken|csrf|xsrf|api[_-]?key|admin|user[_-]?id)(?:$|[._-])/i;
         audit.headerCookieAudit.cookieHygiene.totalAccessible = rawCookies.length;
         rawCookies.forEach(c => {
             const parts = c.trim().split("=");
             const cookieName = (parts[0] || "").trim();
-            if (/session|jwt|token|auth|id|user|admin|key/i.test(cookieName)) {
+            if (!cookieName) return;
+            if (accessibleNames.length < 25 && !accessibleNames.includes(cookieName)) {
+                accessibleNames.push(cookieName);
+            }
+            if (sensitiveCookieRegex.test(cookieName)) {
                 audit.headerCookieAudit.cookieHygiene.insecureCookies.push({
                     name: cookieName,
-                    warning: "Accessible to client scripts (Missing HttpOnly flag)"
+                    warning: "Session/auth-like cookie accessible to client scripts (missing HttpOnly flag)"
                 });
             }
         });
+        audit.headerCookieAudit.cookieHygiene.accessibleNames = accessibleNames;
     } catch (e) {}
 
     return audit;
@@ -403,6 +435,162 @@ function getVulnerabilityCvssAndGuide(vulnType) {
     }
 
     const registry = {
+                        REACT_NEXTJS_DATA_LEAK: {
+            cvssScore: "7.5",
+            cvssSeverity: "HIGH",
+            cvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+            guide: {
+                title: "React / Next.js SSR Data Leak Verification",
+                steps: [
+                    "1. View page source and search for <script id='__NEXT_DATA__'> or window.__INITIAL_STATE__.",
+                    "2. Inspect JSON props for leaked secrets, API keys, internal database URLs, or user PII.",
+                    "3. Remediation: Ensure getServerSideProps / getInitialProps does not serialize server secrets to client props."
+                ]
+            }
+        },
+        EXPOSED_SOURCE_MAPS: {
+            cvssScore: "5.3",
+            cvssSeverity: "LOW",
+            cvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+            guide: {
+                title: "Exposed JavaScript Source Maps (.js.map) Verification",
+                steps: [
+                    "1. Inspect loaded script bundles for //# sourceMappingURL=... comments.",
+                    "2. Check if appending .map to bundle URLs downloads original TypeScript/JSX source code.",
+                    "3. Remediation: Disable productionBrowserSourceMaps in next.config.js or devtool: false in Webpack."
+                ]
+            }
+        },
+        HARDCODED_API_KEYS_IN_SCRIPTS: {
+            cvssScore: "8.2",
+            cvssSeverity: "HIGH",
+            cvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+            guide: {
+                title: "Hardcoded API Keys in Client Bundles Verification",
+                steps: [
+                    "1. Inspect script elements and Webpack chunks for high-entropy cloud secrets.",
+                    "2. Check for Firebase keys (AIzaSy...), Stripe secret keys (sk_live_...), or AWS credentials.",
+                    "3. Remediation: Route third-party cloud requests via secure backend proxy APIs."
+                ]
+            }
+        },
+        POSTMESSAGE_MISSING_ORIGIN_CHECK: {
+            cvssScore: "7.5",
+            cvssSeverity: "HIGH",
+            cvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+            guide: {
+                title: "Cross-Origin PostMessage Without Origin Validation",
+                steps: [
+                    "1. Inspect window.addEventListener('message', ...) implementations.",
+                    "2. Check if the listener verifies event.origin before acting on received message data.",
+                    "3. Remediation: Always validate if (event.origin !== 'https://trusted.com') return; in message handlers."
+                ]
+            }
+        },
+        REACT_JAVASCRIPT_URL_INJECTION: {
+            cvssScore: "7.2",
+            cvssSeverity: "HIGH",
+            cvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+            guide: {
+                title: "React / SPA javascript: Pseudo-Protocol URL Injection",
+                steps: [
+                    "1. Inspect <a> tags with href starting with javascript:.",
+                    "2. Verify if user query/hash parameters can reach the anchor href attribute.",
+                    "3. Remediation: Restrict link protocols to http: and https: before rendering."
+                ]
+            }
+        },
+        CLIENT_PROTOTYPE_POLLUTION: {
+            cvssScore: "7.5",
+            cvssSeverity: "HIGH",
+            cvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+            guide: {
+                title: "Client-Side Prototype Pollution Verification",
+                steps: [
+                    "1. Append ?__proto__[polluted]=true or ?constructor.prototype.polluted=true to URL.",
+                    "2. In browser console, inspect if Object.prototype.polluted is defined.",
+                    "3. Remediation: Use Object.create(null) for dictionary objects and upgrade vulnerable query parsers."
+                ]
+            }
+        },
+        VULNERABLE_JAVASCRIPT_LIBRARY: {
+            cvssScore: "7.5",
+            cvssSeverity: "HIGH",
+            cvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+            guide: {
+                title: "Vulnerable Frontend Library Component Detected (CVE)",
+                steps: [
+                    "1. Identify library name and version from script tags or global runtime objects.",
+                    "2. Cross-reference version against NVD / Snyk / Retire.js CVE databases.",
+                    "3. Remediation: Upgrade the npm package to the latest patched release."
+                ]
+            }
+        },
+        CLICKJACKING_MISSING_FRAME_PROTECTION: {
+            cvssScore: "6.5",
+            cvssSeverity: "MEDIUM",
+            cvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:H/A:N",
+            guide: {
+                title: "Missing Clickjacking Protection (X-Frame-Options / CSP)",
+                steps: [
+                    "1. Create an HTML file embedding the target in an <iframe>.",
+                    "2. Observe whether browser permits framing or blocks it.",
+                    "3. Remediation: Enforce Content-Security-Policy: frame-ancestors 'self' and X-Frame-Options: SAMEORIGIN."
+                ]
+            }
+        },
+        INSECURE_CLIENT_STORAGE_TOKEN: {
+            cvssScore: "6.5",
+            cvssSeverity: "MEDIUM",
+            cvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N",
+            guide: {
+                title: "Client-Side Token Storage Verification Guide",
+                steps: [
+                    "1. Inspect DevTools > Application > Local Storage for JWT or auth tokens.",
+                    "2. Verify whether tokens can be read via JavaScript (localStorage.getItem).",
+                    "3. Remediation: Enforce HttpOnly, Secure, SameSite=Strict cookies for authentication."
+                ]
+            }
+        },
+        EXPOSED_ADMIN_ROUTE_UNPROTECTED: {
+            cvssScore: "8.2",
+            cvssSeverity: "HIGH",
+            cvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+            guide: {
+                title: "Privileged SPA Route Access Control Verification",
+                steps: [
+                    "1. Navigate directly to administrative routes (e.g. /#/administration).",
+                    "2. Check if panel is visible without server-side authentication validation.",
+                    "3. Remediation: Enforce server-side role-based access control (RBAC) on all API endpoints."
+                ]
+            }
+        },
+        SENSITIVE_DIRECTORY_OR_BACKUP_EXPOSURE: {
+            cvssScore: "7.5",
+            cvssSeverity: "HIGH",
+            cvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+            guide: {
+                title: "Sensitive Directory & Backup Exposure Verification",
+                steps: [
+                    "1. Request directory paths (/ftp, /backup) or backup files (.bak, .old).",
+                    "2. Observe whether directory trees or proprietary files are downloaded.",
+                    "3. Remediation: Disable directory indexing and exclude backup files from production."
+                ]
+            }
+        },
+        EXPOSED_API_DOCUMENTATION: {
+            cvssScore: "5.3",
+            cvssSeverity: "LOW",
+            cvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+            guide: {
+                title: "Exposed API Documentation Verification",
+                steps: [
+                    "1. Access /api-docs or /swagger.json directly in browser.",
+                    "2. Observe whether complete API schema is publicly revealed.",
+                    "3. Remediation: Restrict API documentation to internal networks or staging environments."
+                ]
+            }
+        },
         BRUTE_FORCE_SUSCEPTIBLE_LOGIN: {
             cvssScore: "7.5",
             cvssSeverity: "HIGH",

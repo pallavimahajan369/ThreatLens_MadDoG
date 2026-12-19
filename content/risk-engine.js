@@ -35,16 +35,27 @@ const informationalTypes = [
     "NO_PROMPT_INJECTION",
     "NO_SUSPICIOUS_URL_PATTERN",
     "NO_WEB_VULNERABILITY",
-    "VERIFIED_THIRD_PARTY_IFRAME"
+    "VERIFIED_THIRD_PARTY_IFRAME",
+    "HIDDEN_IFRAME_BENIGN"
 ];
 
 const purelyInformationalTypes = new Set([
     ...informationalTypes,
     "PASSWORD_FIELD",              // On HTTPS, password field is standard informational
+    "EMAIL_FIELD",                 // Standard newsletter/contact email inputs
+    "EMAIL_GET_FORM",              // SPA/newsletter email form without explicit POST
     "SENSITIVE_INPUT",             // Standard inputs (email, text)
     "FORMS",                       // Standard HTML forms
-    "EXTERNAL_SCRIPTS",            // Standard third-party scripts
+    "EXTERNAL_SCRIPT",             // Standard third-party scripts (singular matches emitter)
+    "EXTERNAL_SCRIPTS",            // Legacy plural alias
+    "INLINE_SCRIPT",               // Normal framework/page inline scripts
+    "EXTERNAL_RESOURCE",           // Normal CDN/image/font/CSS resources
+    "IFRAME",                      // Normal embedded iframe count
+    "IFRAME_DETECTED",             // Normal embedded iframe inventory
+    "HIDDEN_ELEMENTS",             // Standard CSS/UI hidden elements
+    "EMAIL",                       // Public contact emails on pages
     "VERIFIED_THIRD_PARTY_IFRAME", // Verified CAPTCHA / Payment / Media embeds
+    "HIDDEN_IFRAME_BENIGN",        // Empty/about:blank/verified hidden helper iframes
     "ENCODED_CHARACTERS"           // Standard URL encoding (e.g. %20 space in search)
 ]);
 

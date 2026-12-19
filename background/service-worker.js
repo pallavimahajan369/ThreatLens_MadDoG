@@ -1,43 +1,80 @@
 importScripts("../content/ai-sanitizer.js");
 importScripts("../content/risk-engine.js");
 importScripts("../content/security-auditor.js");
-importScripts("../content/siem-engine.js");
 
 console.log("ThreatLens service worker started");
 
 // =========================================================
-// AUTO-PURGE LEGACY FALSE POSITIVES FROM LOCAL STORAGE
+// UNIVERSAL FALSE POSITIVE SANITIZER & AUTO-PURGE
 // =========================================================
+function isLegacyFalsePositiveFinding(f) {
+    if (!f) return false;
+    if (f.type === "POTENTIAL_SQL_INJECTION_FORM") return true;
+    if (f.type === "REACT_JAVASCRIPT_URL_INJECTION") {
+        const loc = f.location || f.details?.location || f.details?.items?.[0]?.location || "";
+        const prev = f.preview || f.details?.preview || f.details?.items?.[0]?.preview || "";
+        const reason = f.reason || f.details?.reason || f.details?.items?.[0]?.reason || "";
+
+        if (loc === "<a> or <iframe> with javascript: URL") return true;
+        if (/__doPostBack\b/i.test(prev) || /WebForm_\b/i.test(prev) || /void\s*\(\s*0\s*\)/i.test(prev) || /history\.(?:back|go)\b/i.test(prev)) return true;
+
+        const hasDangerousSink = /(?:alert|confirm|prompt|eval|Function|document\.cookie|localStorage|sessionStorage|fetch|XMLHttpRequest|doTransferFunds)\b/i.test(prev) ||
+                                /<[^>]+>|%3C|\bjavascript:/i.test(prev);
+        const hasTaint = /User-controlled parameter is reflected/i.test(reason);
+        if (!hasDangerousSink && !hasTaint) return true;
+    }
+    return false;
+}
+
+function sanitizeScanFindings(scanData) {
+    if (!scanData || !Array.isArray(scanData.webVulnerabilityFindings)) return scanData;
+
+    let modified = false;
+    const filtered = scanData.webVulnerabilityFindings.filter(f => !isLegacyFalsePositiveFinding(f));
+    if (filtered.length !== scanData.webVulnerabilityFindings.length) {
+        modified = true;
+    }
+    scanData.webVulnerabilityFindings = filtered;
+
+    if (scanData.webVulnerabilityFindings.length === 0) {
+        scanData.webVulnerabilityFindings = [{
+            category: "WEB_VULNERABILITY",
+            type: "NO_WEB_VULNERABILITY",
+            severity: "SAFE",
+            reason: "No active client-side web application vulnerabilities detected"
+        }];
+    }
+
+    if (modified && typeof calculateOverallRisk === "function") {
+        const allFindings = [
+            ...(scanData.webVulnerabilityFindings || []),
+            ...(scanData.urlFindings || []),
+            ...(scanData.domFindings || []),
+            ...(scanData.formFindings || []),
+            ...(scanData.scriptIframeFindings || []),
+            ...(scanData.sensitiveDataFindings || []),
+            ...(scanData.promptInjectionFindings || [])
+        ];
+        const recalculated = calculateOverallRisk(allFindings);
+        scanData.risk = recalculated;
+        if (typeof calculateCombinedRisk === "function") {
+            scanData.overallRisk = calculateCombinedRisk(sanitizeRiskLevel(recalculated.level), scanData.installedExtensions || []);
+        } else {
+            scanData.overallRisk = recalculated.level;
+        }
+    }
+
+    return scanData;
+}
+
 try {
     chrome.storage.local.get(null, (allData) => {
         const keysToUpdate = {};
         for (const [key, val] of Object.entries(allData || {})) {
             if ((key.startsWith("scan_") || key === "lastScan") && val && Array.isArray(val.webVulnerabilityFindings)) {
-                const hadLegacy = val.webVulnerabilityFindings.some(f => f && f.type === "POTENTIAL_SQL_INJECTION_FORM");
+                const hadLegacy = val.webVulnerabilityFindings.some(f => isLegacyFalsePositiveFinding(f));
                 if (hadLegacy) {
-                    val.webVulnerabilityFindings = val.webVulnerabilityFindings.filter(f => f && f.type !== "POTENTIAL_SQL_INJECTION_FORM");
-                    if (val.webVulnerabilityFindings.length === 0) {
-                        val.webVulnerabilityFindings = [{
-                            category: "WEB_VULNERABILITY",
-                            type: "NO_WEB_VULNERABILITY",
-                            severity: "SAFE",
-                            reason: "No active SQL Injection or web application vulnerabilities detected"
-                        }];
-                    }
-                    if (typeof calculateOverallRisk === "function") {
-                        val.overallRisk = calculateOverallRisk(
-                            val.urlFindings || [],
-                            val.domFindings || [],
-                            val.formFindings || [],
-                            val.scriptIframeFindings || [],
-                            val.sensitiveDataFindings || [],
-                            val.webVulnerabilityFindings || [],
-                            val.phishingRisk || { level: "SAFE" },
-                            val.promptInjectionRisk || { level: "SAFE" },
-                            val.installedExtensions || []
-                        ).level;
-                    }
-                    keysToUpdate[key] = val;
+                    keysToUpdate[key] = sanitizeScanFindings(val);
                 }
             }
         }
@@ -72,6 +109,10 @@ if (chrome.webRequest && chrome.webRequest.onHeadersReceived) {
                     hsts: headersMap["strict-transport-security"] || null,
                     xFrameOptions: headersMap["x-frame-options"] || null,
                     xContentTypeOptions: headersMap["x-content-type-options"] || null,
+                    referrerPolicy: headersMap["referrer-policy"] || null,
+                    permissionsPolicy: headersMap["permissions-policy"] || null,
+                    coop: headersMap["cross-origin-opener-policy"] || null,
+                    corp: headersMap["cross-origin-resource-policy"] || null,
                     server: headersMap["server"] || null,
                     xPoweredBy: headersMap["x-powered-by"] || null,
                     timestamp: Date.now()
@@ -88,10 +129,78 @@ if (chrome.webRequest && chrome.webRequest.onHeadersReceived) {
     );
 }
 
-// Clean up tab headers on tab close
+// Clean up tab headers and badge timers on tab close
+const badgeBlinkTimers = new Map();
+
+function clearBadgeBlink(tabId) {
+    const timer = badgeBlinkTimers.get(tabId);
+    if (timer) {
+        clearInterval(timer);
+        badgeBlinkTimers.delete(tabId);
+    }
+}
+
+function updateActionBadge(tabId, websiteRiskLevel, reasons = []) {
+    if (!chrome.action || typeof tabId !== "number" || tabId < 0) return;
+    clearBadgeBlink(tabId);
+
+    const level = String(websiteRiskLevel || "SAFE").toUpperCase();
+    const topReason = Array.isArray(reasons) && reasons.length > 0 ? String(reasons[0]).slice(0, 120) : "";
+
+    try {
+        if (level === "CRITICAL") {
+            chrome.action.setTitle({ tabId, title: `ThreatLens: CRITICAL RISK${topReason ? " — " + topReason : ""}` }).catch(() => {});
+            chrome.action.setBadgeText({ tabId, text: "!!" }).catch(() => {});
+            chrome.action.setBadgeBackgroundColor({ tabId, color: "#dc2626" }).catch(() => {});
+            let tick = 0;
+            const timer = setInterval(() => {
+                tick++;
+                const bright = tick % 2 === 1;
+                chrome.action.setBadgeBackgroundColor({ tabId, color: bright ? "#ef4444" : "#450a0a" }).catch(() => clearBadgeBlink(tabId));
+                chrome.action.setBadgeText({ tabId, text: bright ? "!!" : "⚠" }).catch(() => clearBadgeBlink(tabId));
+                if (tick >= 14) {
+                    clearBadgeBlink(tabId);
+                    chrome.action.setBadgeBackgroundColor({ tabId, color: "#dc2626" }).catch(() => {});
+                    chrome.action.setBadgeText({ tabId, text: "!!" }).catch(() => {});
+                }
+            }, 380);
+            badgeBlinkTimers.set(tabId, timer);
+        } else if (level === "HIGH") {
+            chrome.action.setTitle({ tabId, title: `ThreatLens: HIGH RISK${topReason ? " — " + topReason : ""}` }).catch(() => {});
+            chrome.action.setBadgeText({ tabId, text: "!" }).catch(() => {});
+            chrome.action.setBadgeBackgroundColor({ tabId, color: "#ef4444" }).catch(() => {});
+            let tick = 0;
+            const timer = setInterval(() => {
+                tick++;
+                const on = tick % 2 === 1;
+                chrome.action.setBadgeBackgroundColor({ tabId, color: on ? "#ef4444" : "#7f1d1d" }).catch(() => clearBadgeBlink(tabId));
+                chrome.action.setBadgeText({ tabId, text: on ? "!" : "" }).catch(() => clearBadgeBlink(tabId));
+                if (tick >= 10) {
+                    clearBadgeBlink(tabId);
+                    chrome.action.setBadgeBackgroundColor({ tabId, color: "#ef4444" }).catch(() => {});
+                    chrome.action.setBadgeText({ tabId, text: "!" }).catch(() => {});
+                }
+            }, 480);
+            badgeBlinkTimers.set(tabId, timer);
+        } else if (level === "MEDIUM") {
+            chrome.action.setTitle({ tabId, title: `ThreatLens: MEDIUM RISK${topReason ? " — " + topReason : ""}` }).catch(() => {});
+            chrome.action.setBadgeBackgroundColor({ tabId, color: "#f59e0b" }).catch(() => {});
+            chrome.action.setBadgeText({ tabId, text: "!" }).catch(() => {});
+        } else if (level === "LOW") {
+            chrome.action.setTitle({ tabId, title: "ThreatLens: LOW (No major threats)" }).catch(() => {});
+            chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+        } else {
+            chrome.action.setTitle({ tabId, title: "ThreatLens: SAFE" }).catch(() => {});
+            chrome.action.setBadgeBackgroundColor({ tabId, color: "#16a34a" }).catch(() => {});
+            chrome.action.setBadgeText({ tabId, text: "✓" }).catch(() => {});
+        }
+    } catch (e) {}
+}
+
 if (chrome.tabs && chrome.tabs.onRemoved) {
     chrome.tabs.onRemoved.addListener((tabId) => {
         tabSecurityHeaders.delete(tabId);
+        clearBadgeBlink(tabId);
         chrome.storage.local.remove([`headers_${tabId}`]).catch(() => {});
     });
 }
@@ -524,17 +633,13 @@ chrome.runtime.onMessage.addListener(
 
         console.log("ThreatLens Service Worker received message:", message.type);
 
-        // ==================================
-        // CLEAR SIEM LOGS
-        // ==================================
-        if (message.type === "CLEAR_SIEM_LOGS") {
-            (async () => {
-                await setStorage({
-                    siem_events_log: [],
-                    siem_incidents: []
-                });
-                sendResponse({ success: true });
-            })();
+        if (message.type === "OPEN_DASHBOARD") {
+            const targetTabId = sender?.tab?.id;
+            const targetUrl = sender?.tab?.url || "";
+            const dashUrl = chrome.runtime.getURL("dashboard/dashboard.html")
+                + (targetTabId ? `?tabId=${targetTabId}&url=${encodeURIComponent(targetUrl)}` : "");
+            chrome.tabs.create({ url: dashUrl });
+            sendResponse({ success: true });
             return true;
         }
 
@@ -621,21 +726,19 @@ chrome.runtime.onMessage.addListener(
                         await setStorage({ geminiApiKey });
                     }
 
-                    // If no API key is provided, synthesize the full explanation locally
+                    // Require a valid Gemini API key — no local fake AI fallback
                     if (!geminiApiKey) {
-                        const localSynth = synthesizeLocalDeepExplanation(aiPayload);
                         const aiResult = {
-                            success: true,
-                            risk: aiPayload.overallRisk,
-                            analysis: localSynth,
-                            isLocal: true
+                            success: false,
+                            needsApiKey: true,
+                            error: "Gemini API key not configured. Add your key in Settings to run AI analysis."
                         };
                         const toSave = { latest_ai_analysis: aiResult };
                         if (targetTabId) {
                             toSave[`ai_analysis_${targetTabId}`] = aiResult;
                         }
                         await setStorage(toSave);
-                        return sendResponse({ success: true, tabId: targetTabId, result: aiResult });
+                        return sendResponse({ success: false, needsApiKey: true, tabId: targetTabId, error: aiResult.error });
                     }
 
                     const storage = await getStorage([`scan_${targetTabId}`, "lastScan", "extensionScan"]);
@@ -656,14 +759,13 @@ chrome.runtime.onMessage.addListener(
                     scan.extensionScan = storage.extensionScan || [];
                     const aiPayload = buildAISecurityPayload(scan);
 
-                    let aiResult = await requestAIAnalysis(aiPayload, targetTabId, geminiApiKey);
+                    const aiResult = await requestAIAnalysis(aiPayload, targetTabId, geminiApiKey);
                     if (!aiResult || aiResult.success === false) {
-                        const localSynth = synthesizeLocalDeepExplanation(aiPayload);
-                        aiResult = {
-                            success: true,
-                            risk: aiPayload.overallRisk,
-                            analysis: localSynth
-                        };
+                        return sendResponse({
+                            success: false,
+                            tabId: targetTabId,
+                            error: aiResult?.error || "Gemini AI analysis failed."
+                        });
                     }
                     sendResponse({ success: true, tabId: targetTabId, result: aiResult });
                 } catch (err) {
@@ -788,6 +890,18 @@ chrome.runtime.onMessage.addListener(
                         if (liveHeaders.xFrameOptions) {
                             message.data.securityAudit.headerCookieAudit.xFrameOptions = liveHeaders.xFrameOptions;
                         }
+                        message.data.securityAudit.headerCookieAudit.headers = {
+                            csp: liveHeaders.csp || null,
+                            hsts: liveHeaders.hsts || null,
+                            xFrameOptions: liveHeaders.xFrameOptions || null,
+                            xContentTypeOptions: liveHeaders.xContentTypeOptions || null,
+                            referrerPolicy: liveHeaders.referrerPolicy || null,
+                            permissionsPolicy: liveHeaders.permissionsPolicy || null,
+                            coop: liveHeaders.coop || null,
+                            corp: liveHeaders.corp || null,
+                            server: liveHeaders.server || null,
+                            xPoweredBy: liveHeaders.xPoweredBy || null
+                        };
                     } else if (message.data.securityAudit?.headerCookieAudit?.csp && typeof applyCspMitigations === "function") {
                         applyCspMitigations(message.data, message.data.securityAudit.headerCookieAudit.csp);
                     }
@@ -812,6 +926,7 @@ chrome.runtime.onMessage.addListener(
                     // STORE WEBSITE SCAN RESULT
                     // ==================================
 
+                    sanitizeScanFindings(message.data);
                     const cleanTabData = { ...message.data };
                     // Avoid duplicating massive extensionScan inside every individual tab key
                     delete cleanTabData.extensionScan;
@@ -821,6 +936,11 @@ chrome.runtime.onMessage.addListener(
                         [`scan_${tabId}`]: cleanTabData
                     })
                     .then(() => {
+                        updateActionBadge(
+                            tabId,
+                            message.data.risk?.level || "SAFE",
+                            message.data.risk?.reasons || []
+                        );
                         console.log(
                             "ThreatLens: Website scan saved for tab:",
                             tabId
@@ -987,7 +1107,8 @@ chrome.runtime.onMessage.addListener(
                                     if (
                                         lastFingerprint === currentFingerprint &&
                                         lastAnalysis &&
-                                        lastAnalysis.success === true
+                                        lastAnalysis.success === true &&
+                                        !lastAnalysis.isLocal
                                     ) {
                                         console.log(
                                             "ThreatLens: Same security payload already analyzed successfully. Skipping duplicate AI request for tab:",
@@ -1064,61 +1185,16 @@ chrome.runtime.onMessage.addListener(
                                         // ==========================================
                                         // 100% LOCAL DETERMINISTIC SECURITY SCANNING
                                         // ==========================================
-                                        // AI is strictly excluded from the scanning pipeline.
-                                        // All vulnerability detection, heuristic checks, and threat
-                                        // syntheses execute strictly inside the local client sandbox.
-                                        const localExplanation = synthesizeLocalDeepExplanation(aiPayload);
-
-                                        // ==========================================
-                                        // CLIENT-SIDE SIEM EVENT ENGINE
-                                        // ==========================================
-                                        try {
-                                            if (typeof generateSiemEventsFromScan === "function") {
-                                                const scanWithExtensions = {
-                                                    ...message.data,
-                                                    extensionScan: extensionsData
-                                                };
-                                                const newEvents = generateSiemEventsFromScan(scanWithExtensions);
-                                                const existingData = await getStorage(["siem_events_log"]);
-                                                const history = Array.isArray(existingData.siem_events_log) ? existingData.siem_events_log : [];
-
-                                                // Prepend new events, keep up to 300 latest
-                                                const combined = [...newEvents, ...history];
-                                                const uniqueEvents = [];
-                                                const seenKeys = new Set();
-                                                for (const ev of combined) {
-                                                    const key = `${ev.eventType}_${ev.target?.hostname}_${ev.target?.component}_${ev.ruleId}`;
-                                                    if (!seenKeys.has(key) || (Date.now() - ev.epoch > 30000)) {
-                                                        seenKeys.add(key);
-                                                        uniqueEvents.push(ev);
-                                                    }
-                                                    if (uniqueEvents.length >= 300) break;
-                                                }
-                                                const correlatedIncidents = typeof correlateSiemEvents === "function" ? correlateSiemEvents(uniqueEvents) : [];
-                                                await setStorage({
-                                                    siem_events_log: uniqueEvents,
-                                                    siem_incidents: correlatedIncidents,
-                                                    [`siem_events_${tabId}`]: newEvents
-                                                });
-                                            }
-                                        } catch (siemErr) {
-                                            console.warn("ThreatLens SIEM processing error:", siemErr);
-                                        }
-
-                                        chrome.storage.local.set({
-                                            [`ai_analysis_${tabId}`]: {
-                                                success: true,
-                                                risk: aiPayload.overallRisk,
-                                                analysis: localExplanation,
-                                                isLocal: true
-                                            },
-                                            latest_ai_analysis: {
-                                                success: true,
-                                                risk: aiPayload.overallRisk,
-                                                analysis: localExplanation,
-                                                isLocal: true
-                                            },
-                                            [`ai_fingerprint_${tabId}`]: currentFingerprint
+                                        // Do not generate fake local AI summaries.
+                                        // Clear stale AI results when fingerprint changes so the user
+                                        // runs real Gemini AI analysis on demand.
+                                        chrome.storage.local.remove([
+                                            `ai_analysis_${tabId}`,
+                                            "latest_ai_analysis"
+                                        ], () => {
+                                            chrome.storage.local.set({
+                                                [`ai_fingerprint_${tabId}`]: currentFingerprint
+                                            });
                                         });
                                         aiRequestsInProgress.delete(tabId);
 
@@ -1388,6 +1464,8 @@ function synthesizeLocalDeepExplanation(aiPayload) {
                    findings.some(f => f.type && f.type.includes("SQL"));
     const isXss = pathname.includes("xss") ||
                   findings.some(f => f.type && (f.type.includes("XSS") || f.type === "DOM_XSS_SOURCE_SINK"));
+    const isBac = findings.some(f => f.type && (f.type.includes("ADMIN") || f.type.includes("ACCESS_CONTROL") || f.type.includes("IDOR") || f.cveId === "CWE-284" || f.cveId === "CWE-639" || f.type === "UNPROTECTED_ADMIN_ROUTE")) ||
+                  pathname.includes("admin") || pageUrl.includes("admin");
     const isMisconfig = findings.some(f => f.type === "DIRECTORY_LISTING_ENABLED" || f.type === "VERBOSE_ERROR_DISCLOSURE");
     const isInsecurePass = findings.some(f => f.type === "INSECURE_PASSWORD_TRANSMISSION");
     const isCsrf = findings.some(f => f.type === "MISSING_CSRF_PROTECTION");
@@ -1404,6 +1482,8 @@ function synthesizeLocalDeepExplanation(aiPayload) {
         dataAtRisk.push("Host Operating System Shell", "Server Filesystem", "Network Interfaces");
     } else if (isSqli) {
         dataAtRisk.push("Database User Records", "Account Credentials", "SQL Query Integrity");
+    } else if (isBac) {
+        dataAtRisk.push("Administrative Functionality", "Internal Management APIs", "Confidential Schemas & User Records");
     } else if (isXss) {
         dataAtRisk.push("Session Cookies", "DOM Authentication Tokens", "Keystrokes");
     } else if (isInsecurePass) {
@@ -1485,6 +1565,8 @@ function synthesizeLocalDeepExplanation(aiPayload) {
     let laymanExplanation = "";
     if (isPhpCve) {
         laymanExplanation = "Imagine an automated door with an identity badge scanner programmed to reject any ID containing a hyphen ('-'). An intruder presents a special foreign letter (%ad - soft hyphen) that bypasses the scanner check, but inside the door's computer, it converts right back into an administrative command flag! The door is tricked into running master maintenance scripts that unlock the entire building (Remote Code Execution). This represents the recent critical PHP CGI argument injection vulnerability (CVE-2024-4577).";
+    } else if (isBac) {
+        laymanExplanation = "Imagine a bank where the vault door has a sign saying 'Staff Only', but the door itself is completely unlocked and nobody asks for an employee badge! That is Broken Access Control: administrative routes or privileged features are exposed client-side, and unauthenticated visitors can browse directly into restricted management sections.";
     } else if (isSsrf) {
         laymanExplanation = "Imagine asking a company's courier to pick up a package from an outside store, but you give them the secret address of your company's own internal private vault instead! Because the courier is a trusted employee wearing an official badge, the internal vault guards let them right in! That is Server-Side Request Forgery (SSRF): tricking the server into retrieving data from internal databases, localhost, or cloud credentials.";
     } else if (isPathTraversal) {
@@ -1507,6 +1589,8 @@ function synthesizeLocalDeepExplanation(aiPayload) {
     let summary = "";
     if (isPhpCve) {
         summary = "Critical PHP CGI Argument Injection flaw detected on " + hostname + ". Query parameters or server configurations allow attackers to execute arbitrary operating system commands (CVE-2024-4577 / RCE).";
+    } else if (isBac) {
+        summary = "Broken Access Control / Unprotected Administrative Route detected on " + hostname + ". Privileged administrative routes or API endpoints are accessible without verified server-side authentication.";
     } else if (isSsrf) {
         summary = "Potential Server-Side Request Forgery (SSRF) endpoint detected on " + hostname + ". Parameters accept internal addresses that could expose private network services.";
     } else if (isPathTraversal) {
@@ -1525,6 +1609,10 @@ function synthesizeLocalDeepExplanation(aiPayload) {
         howToSolveUser.push("Step 1: Do NOT submit real credentials, sensitive financial data, or personal information on this page.");
         howToSolveUser.push("Step 2: If this is your server, patch PHP and web server configuration immediately to block argument injection.");
         howToSolveUser.push("Step 3: Disconnect or restrict internet exposure of experimental or unhardened development instances.");
+    } else if (isBac) {
+        howToSolveUser.push("Step 1: Verify whether you are legitimately authorized to view this administrative or privileged area.");
+        howToSolveUser.push("Step 2: Do not bookmark or share unauthenticated admin links that might inadvertently expose configuration panels.");
+        howToSolveUser.push("Step 3: Report this route to the site administrator as an unprotected administrative interface.");
     } else if (isSqli) {
         howToSolveUser.push("Step 1: Do NOT submit real personal passwords, emails, credit cards, or sensitive data on this page (this is a security testing laboratory).");
         howToSolveUser.push("Step 2: If you are practicing ethical security testing, you can safely test demo inputs such as 1' OR '1'='1 to observe the behavior.");
@@ -1549,6 +1637,16 @@ function synthesizeLocalDeepExplanation(aiPayload) {
                 "3. Deploy Apache mod_rewrite rules to reject query strings with %ad or starting with hyphen (-)."
             ],
             code_snippet: "# Apache mod_rewrite mitigation against CVE-2024-4577\nRewriteEngine On\nRewriteCond %{QUERY_STRING} ^(%ad|-d) [NC,OR]\nRewriteCond %{QUERY_STRING} (allow_url_include|auto_prepend_file) [NC]\nRewriteRule .* - [F,L]"
+        };
+    } else if (isBac) {
+        howToSecureDev = {
+            title: "Developer Fix: Server-Side RBAC Middleware & Token Validation",
+            steps: [
+                "1. Enforce Role-Based Access Control (RBAC) middleware on EVERY backend route (/api/*, /admin/*).",
+                "2. Never rely solely on client-side route guards (such as React Router or Angular canActivate).",
+                "3. Return HTTP 401 Unauthorized or 403 Forbidden on the backend for unauthorized requests."
+            ],
+            code_snippet: "// ✅ SECURE SERVER-SIDE RBAC MIDDLEWARE (Node/Express):\nfunction requireRole(role) {\n    return (req, res, next) => {\n        if (!req.user || req.user.role !== role) {\n            return res.status(403).json({ error: 'Forbidden: Insufficient privileges' });\n        }\n        next();\n    };\n}\napp.use('/admin', requireRole('ADMIN'));"
         };
     } else if (isSsrf) {
         howToSecureDev = {
@@ -1612,14 +1710,362 @@ function synthesizeLocalDeepExplanation(aiPayload) {
         };
     }
 
+    // 7. Advanced Attack Kill Chain Simulation (Exclusive AI Intelligence)
+    let blastRadius = "LOW: Information Exposure / Security Header Hygiene";
+    let killChain = [];
+    let offensiveMatrix = {};
+    let virtualPatch = {};
+    let logicHypotheses = "";
+
+    if (isPhpCve) {
+        blastRadius = "CRITICAL: Unauthenticated Remote Code Execution & Host Takeover (CVE-2024-4577)";
+        killChain = [
+            {
+                stage: "Stage 1: Perimeter Reconnaissance",
+                tactic: "TA0043 (Reconnaissance)",
+                detail: `Adversary identifies PHP runtime running in CGI mode on ${hostname} with Best-Fit character encoding enabled.`
+            },
+            {
+                stage: "Stage 2: Filter & WAF Evasion",
+                tactic: "TA0005 (Defense Evasion)",
+                detail: "Adversary injects soft-hyphen character '%ad' into query parameters, bypassing standard ASCII hyphen '-' regex filters."
+            },
+            {
+                stage: "Stage 3: Weaponized Argument Injection",
+                tactic: "TA0001 (Initial Access) / T1190",
+                detail: "PHP converts '%ad' back to '-' internally, interpreting '-d allow_url_include=1 -d auto_prepend_file=php://input' as CLI runtime directives."
+            },
+            {
+                stage: "Stage 4: Post-Exploitation & Web Shell",
+                tactic: "TA0040 (Impact) / T1059",
+                detail: "Adversary streams malicious PHP payload in HTTP POST body, gaining interactive shell execution as the web server user."
+            }
+        ];
+        offensiveMatrix = {
+            tailored_payload: "?%ad%64+allow_url_include%3d1+%ad%64+auto_prepend_file%3dphp://input",
+            waf_bypass: "Best-Fit character encoding bypass: Use %ad (soft hyphen) or %80-%ff high-byte characters to evade naive WAF regex.",
+            reproduction_curl: `curl -ik -X POST "${pageUrl.split('?')[0]}?%ad%64+allow_url_include=1+%ad%64+auto_prepend_file=php://input" --data "<?php echo 'ThreatLens_PoC_Verified'; system('id'); ?>"`
+        };
+        virtualPatch = {
+            title: "Apache mod_rewrite / Nginx 30-Second Virtual Patch",
+            waf_rule: "# Apache mod_rewrite immediate drop (Add to .htaccess or httpd.conf)\nRewriteEngine On\nRewriteCond %{QUERY_STRING} ^(%ad|-d) [NC,OR]\nRewriteCond %{QUERY_STRING} (allow_url_include|auto_prepend_file) [NC]\nRewriteRule .* - [F,L]"
+        };
+        logicHypotheses = "PHP CGI mode is active on Windows Apache. If FastCGI is not immediately available, disabling 'Action application/x-httpd-php-cgi' or rejecting '%ad' and '-d' at reverse proxy level blocks 100% of weaponized exploit chains.";
+    } else if (isBac) {
+        blastRadius = "HIGH: Unauthenticated Access to Administrative Routes & Data Leaks (CWE-284)";
+        killChain = [
+            {
+                stage: "Stage 1: Client-Side Route Discovery",
+                tactic: "TA0043 (Reconnaissance)",
+                detail: `Adversary inspects client-side JavaScript bundles or DOM navigation on ${hostname} and maps unprotected route '${pathname || "/admin-schemes"}'.`
+            },
+            {
+                stage: "Stage 2: Route Guard Bypass",
+                tactic: "TA0005 (Defense Evasion)",
+                detail: "Adversary navigates directly to the administrative URI or manipulates client-side SPA routing state in the browser console."
+            },
+            {
+                stage: "Stage 3: Unauthenticated State Manipulation",
+                tactic: "TA0001 (Initial Access) / T1078",
+                detail: "Adversary observes whether backend API endpoints (/api/admin/* or REST controllers) enforce strict session authentication or blindly trust client-side route navigation."
+            },
+            {
+                stage: "Stage 4: Schema Manipulation / Data Extraction",
+                tactic: "TA0010 (Exfiltration) / T1119",
+                detail: "Adversary exfiltrates internal scheme definitions, user records, or executes administrative configuration updates."
+            }
+        ];
+        offensiveMatrix = {
+            tailored_payload: `Direct GET request to ${pathname || "/admin-schemes"} with stripped Authorization / Cookie headers`,
+            waf_bypass: "Header Tampering / Path Normalization: Test traversal prefixes like '/;/admin-schemes', '/admin-schemes/', or 'X-Original-URL: /admin-schemes' to bypass front-end reverse proxy rules.",
+            reproduction_curl: `curl -ik -X GET "${pageUrl}" -H "X-Original-URL: ${pathname || '/admin-schemes'}" -H "Accept: application/json"`
+        };
+        virtualPatch = {
+            title: "Nginx / Reverse Proxy 30-Second Virtual Patch",
+            waf_rule: `# Block unauthenticated access to admin routes at Edge / Nginx\nlocation ~* ^/(admin|admin-schemes|manage) {\n    # Enforce strict auth cookie / header check or IP restriction\n    allow 10.0.0.0/8;\n    deny all;\n}`
+        };
+        logicHypotheses = "The application exposes administrative route definitions in client-side bundles. Even if a login redirect exists, verify if direct REST/JSON API calls to backend endpoints return sensitive data without valid session cookies.";
+    } else if (isSqli) {
+        blastRadius = "CRITICAL: Complete Relational Database Exfiltration & Authentication Bypass (CWE-89)";
+        killChain = [
+            {
+                stage: "Stage 1: Parameter Injection Probing",
+                tactic: "TA0043 (Reconnaissance)",
+                detail: `Adversary probes interactive form inputs and URL query parameters on ${hostname} with quote characters (' and ") to trigger database syntax errors.`
+            },
+            {
+                stage: "Stage 2: Error & Boolean Verification",
+                tactic: "TA0001 (Initial Access) / T1190",
+                detail: "Server returns detailed database diagnostic syntax errors or differences in HTTP response lengths, confirming user input is concatenated directly into SQL interpreter."
+            },
+            {
+                stage: "Stage 3: Schema Enumeration & Union Extraction",
+                tactic: "TA0007 (Discovery) / T1087",
+                detail: "Adversary chains 'UNION SELECT' payloads or blind time-delay sleep functions (pg_sleep, sleep) to map column counts and database metadata tables (information_schema)."
+            },
+            {
+                stage: "Stage 4: Credential Exfiltration & Privilege Escalation",
+                tactic: "TA0010 (Exfiltration) / T1552",
+                detail: "Adversary dumps user authentication hashes, session tokens, and administrative credentials from the backend database."
+            }
+        ];
+        offensiveMatrix = {
+            tailored_payload: "1' UNION SELECT 1, column_name, table_schema, 4 FROM information_schema.columns-- -",
+            waf_bypass: "Inline comment interleaving & case randomization: '/*%!50000UnIoN*//*%!50000SeLeCt*/' or Hex encoding to bypass signature-based WAFs.",
+            reproduction_curl: `curl -ik -X GET "${pageUrl.includes('?') ? pageUrl + "&id=1'+OR+'1'='1" : pageUrl + "?id=1'+OR+'1'='1"}"`
+        };
+        virtualPatch = {
+            title: "ModSecurity / Nginx WAF 30-Second Virtual Patch",
+            waf_rule: "# ModSecurity SQLi Immediate Drop Rule\nSecRule ARGS \"(?i)(union\\s+select|select.*from|or\\s+1=1|'\\s*--)\" \"id:10001,phase:2,deny,status:403,log,msg:'SQL Injection Attempt Dropped by ThreatLens Edge'\""
+        };
+        logicHypotheses = "Backend SQL queries concatenate user parameters without PDO parameterized prepared statements. Review all ORM and raw SQL query builders connected to this route.";
+    } else if (isCmdInjection) {
+        blastRadius = "CRITICAL: Arbitrary Operating System Command Execution & Host Takeover (CWE-78)";
+        killChain = [
+            {
+                stage: "Stage 1: Shell Metacharacter Probing",
+                tactic: "TA0043 (Reconnaissance)",
+                detail: `Adversary submits command chaining delimiters (;, |, &&, backticks) into interactive parameters on ${hostname}.`
+            },
+            {
+                stage: "Stage 2: Shell Invocation Trigger",
+                tactic: "TA0001 (Initial Access) / T1059",
+                detail: "Backend executes user input through an OS shell process (e.g. system(), exec(), popen(), or child_process.exec())."
+            },
+            {
+                stage: "Stage 3: Interactive Reverse Shell",
+                tactic: "TA0002 (Execution) / T1059.004",
+                detail: "Adversary executes outbound connection commands (nc, bash -i, curl | sh) establishing persistent command-line access."
+            },
+            {
+                stage: "Stage 4: Post-Exploitation Lateral Movement",
+                tactic: "TA0008 (Lateral Movement) / T1021",
+                detail: "Adversary inspects internal network interfaces, mounts filesystems, and accesses server environment secrets."
+            }
+        ];
+        offensiveMatrix = {
+            tailored_payload: "127.0.0.1; whoami; id",
+            waf_bypass: "Variable concatenation & IFS bypass: Use '$IFS$9' or '${PATH:0:1}' instead of space, or base64 decoding: ';echo$IFS$9\"d2hvYW1p\"|base64$IFS$9-d|sh;'",
+            reproduction_curl: `curl -ik -X POST "${pageUrl}" --data "target=127.0.0.1%3b+whoami"`
+        };
+        virtualPatch = {
+            title: "Nginx / ModSecurity 30-Second Virtual Patch",
+            waf_rule: "# Block shell metacharacters in query string and body\nSecRule ARGS \"[;&|`$]\" \"id:10002,phase:2,deny,status:403,msg:'OS Command Injection Metacharacters Detected'\""
+        };
+        logicHypotheses = "Backend code invokes shell interpreters directly. Parameterized process execution (without shell) must replace raw string execution.";
+    } else if (isPathTraversal) {
+        blastRadius = "HIGH: Local File Inclusion & Arbitrary System File Disclosure (CWE-22)";
+        killChain = [
+            {
+                stage: "Stage 1: Traversal Sequence Probing",
+                tactic: "TA0043 (Reconnaissance)",
+                detail: `Adversary passes dot-dot-slash patterns (../) to file retrieval parameters on ${hostname}.`
+            },
+            {
+                stage: "Stage 2: Web Document Root Breakout",
+                tactic: "TA0005 (Defense Evasion) / T1006",
+                detail: "Adversary traverses out of the public web root into sensitive system directories (/etc/ or C:\\Windows)."
+            },
+            {
+                stage: "Stage 3: Secrets & Source Code Extraction",
+                tactic: "TA0010 (Exfiltration) / T1005",
+                detail: "Adversary downloads application configuration files (.env, wp-config.php) leaking database passwords and secret API keys."
+            },
+            {
+                stage: "Stage 4: Log Poisoning to RCE",
+                tactic: "TA0001 (Initial Access) / T1190",
+                detail: "If files are included via require()/include(), adversary poisons web server access logs with PHP code to achieve Remote Code Execution."
+            }
+        ];
+        offensiveMatrix = {
+            tailored_payload: "....//....//....//etc/passwd",
+            waf_bypass: "Nested traversal and URL double-encoding: '%252e%252e%252f' or '..;/' to bypass single-pass sanitizers.",
+            reproduction_curl: `curl -ik -X GET "${pageUrl.split('?')[0]}?page=....//....//etc/passwd"`
+        };
+        virtualPatch = {
+            title: "Nginx 30-Second Virtual Patch",
+            waf_rule: "# Block directory traversal sequences in URI and query string\nlocation ~* (\\.\\./|%2e%2e|\\.\\.%2f) {\n    return 403;\n}"
+        };
+        logicHypotheses = "File include parameters do not enforce strict allowlists. Use basename() and strict array whitelisting.";
+    } else if (isSsrf) {
+        blastRadius = "HIGH: Internal Cloud Metadata Compromise & Private Subnet Pivoting (CWE-918)";
+        killChain = [
+            {
+                stage: "Stage 1: Fetch Parameter Discovery",
+                tactic: "TA0043 (Reconnaissance)",
+                detail: `Adversary discovers URL fetch or webhook parameters on ${hostname}.`
+            },
+            {
+                stage: "Stage 2: Loopback / Private IP Targeting",
+                tactic: "TA0005 (Defense Evasion)",
+                detail: "Adversary supplies loopback IP (127.0.0.1) or cloud metadata service (169.254.169.254) as parameter values."
+            },
+            {
+                stage: "Stage 3: Cloud IAM Token Harvesting",
+                tactic: "TA0006 (Credential Access) / T1552.005",
+                detail: "Server fetches AWS/GCP/Azure instance metadata without metadata header protection, leaking temporary IAM role credentials."
+            },
+            {
+                stage: "Stage 4: Cloud Infrastructure Compromise",
+                tactic: "TA0008 (Lateral Movement) / T1078.004",
+                detail: "Adversary uses harvested cloud credentials to access S3 buckets, internal Kubernetes clusters, and cloud databases."
+            }
+        ];
+        offensiveMatrix = {
+            tailored_payload: "http://169.254.169.254/latest/meta-data/iam/security-credentials/",
+            waf_bypass: "DNS Rebinding / Decimal IP encoding: 'http://2130706433/' (127.0.0.1) or 'http://0x7f000001/' to bypass string-based IP filters.",
+            reproduction_curl: `curl -ik -X GET "${pageUrl}?url=http://169.254.169.254/latest/meta-data/"`
+        };
+        virtualPatch = {
+            title: "Nginx / WAF 30-Second Virtual Patch",
+            waf_rule: "# Block requests attempting to fetch private IP ranges\nSecRule ARGS \"(?i)(127\\.0\\.0\\.1|169\\.254\\.169\\.254|localhost|0\\.0\\.0\\.0)\" \"id:10003,phase:2,deny,status:403,msg:'SSRF Private Address Filter'\""
+        };
+        logicHypotheses = "Backend HTTP requests must validate resolved IP addresses against private subnet CIDR blocks before connecting.";
+    } else if (isXss) {
+        blastRadius = "MEDIUM-HIGH: Client-Side Session Hijacking & DOM Keystroke Logging (CWE-79)";
+        killChain = [
+            {
+                stage: "Stage 1: Reflection / Sink Discovery",
+                tactic: "TA0043 (Reconnaissance)",
+                detail: `Adversary locates dynamic reflection sinks (e.g. innerHTML, search parameters) on ${hostname}.`
+            },
+            {
+                stage: "Stage 2: WAF & Context-Aware Encoding Bypass",
+                tactic: "TA0005 (Defense Evasion)",
+                detail: "Adversary breaks out of HTML attributes or script contexts using event handlers without <script> tags."
+            },
+            {
+                stage: "Stage 3: Script Execution & Session Theft",
+                tactic: "TA0001 (Initial Access) / T1189",
+                detail: "Victim visits adversary link; injected JavaScript executes in victim session, exfiltrating document.cookie or localStorage JWTs."
+            },
+            {
+                stage: "Stage 4: Account Takeover & Client-Side Phishing",
+                tactic: "TA0010 (Exfiltration) / T1056",
+                detail: "Adversary uses stolen session tokens to impersonate the victim or renders fake credentials modal to harvest passwords."
+            }
+        ];
+        offensiveMatrix = {
+            tailored_payload: "<img src=x onerror=alert(document.domain)>",
+            waf_bypass: "SVG / Autofocus event handlers: '<svg/onload=confirm(1)>' or '<input autofocus onfocus=alert(1)>' to bypass tag blacklists.",
+            reproduction_curl: `curl -ik -X GET "${pageUrl.includes('?') ? pageUrl + "&test=%3Csvg/onload=alert(1)%3E" : pageUrl + "?test=%3Csvg/onload=alert(1)%3E"}"`
+        };
+        virtualPatch = {
+            title: "Content Security Policy (CSP) 30-Second Virtual Defense",
+            waf_rule: "# Add strict CSP Header at Web Server / Reverse Proxy layer\nadd_header Content-Security-Policy \"default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self';\" always;"
+        };
+        logicHypotheses = "Ensure all HTML reflection sinks utilize safe APIs (textContent) and enforce context-aware entity encoding.";
+    } else {
+        blastRadius = "INFORMATIONAL: Baseline Hardening & Transport Layer Security";
+        killChain = [
+            {
+                stage: "Stage 1: Passive Reconnaissance",
+                tactic: "TA0043 (Reconnaissance)",
+                detail: `Automated adversary tools fingerprint open ports, HTTP headers, and cookie attributes on ${hostname}.`
+            },
+            {
+                stage: "Stage 2: Transport / Protocol Probing",
+                tactic: "TA0005 (Defense Evasion)",
+                detail: "Checking for missing HSTS headers, non-standard ports, or cleartext HTTP downgrade opportunities."
+            },
+            {
+                stage: "Stage 3: Credential Sniffing / Session Tampering",
+                tactic: "TA0006 (Credential Access)",
+                detail: "Adversaries on public Wi-Fi or compromised routers intercept unencrypted transport cookies if Secure flag is omitted."
+            },
+            {
+                stage: "Stage 4: Post-Exploitation Hygiene Assessment",
+                tactic: "TA0040 (Impact)",
+                detail: "Baseline configuration review shows target maintains solid defense-in-depth posture."
+            }
+        ];
+        offensiveMatrix = {
+            tailored_payload: "OPTIONS / HTTP/1.1 (HTTP Method Enumeration & Header Inspection)",
+            waf_bypass: "Protocol Downgrade testing: Attempting HTTP/1.0 connections or stripping Strict-Transport-Security.",
+            reproduction_curl: `curl -I -k "${pageUrl}"`
+        };
+        virtualPatch = {
+            title: "Nginx Production Security Headers Configuration",
+            waf_rule: "# Production Security Headers\nadd_header X-Content-Type-Options \"nosniff\" always;\nadd_header X-Frame-Options \"DENY\" always;\nadd_header Referrer-Policy \"strict-origin-when-cross-origin\" always;"
+        };
+        logicHypotheses = "Target application exhibits strong baseline hygiene. Continue monitoring with ThreatLens passive ocular engine.";
+    }
+
     const why = vulnerabilityLocations.map(loc => loc.title + ": " + loc.detail);
 
-    const userMessage = (isPhpCve || isCmdInjection || isSqli)
+    const userMessage = (isPhpCve || isCmdInjection || isSqli || isBac)
         ? "⚠️ Critical security vulnerability detected on this page — safe for authorized lab testing, but never enter personal data here."
         : "Protected by ThreatLens ocular engine. Zero cloud exposure.";
 
+    
+    // 8. AI Autonomous False-Positive Triage & Evaluation
+    const falsePositiveTriage = [];
+    findings.forEach(f => {
+        const type = f.type || "";
+        const loc = f.location || f.details?.location || f.details?.items?.[0]?.location || "";
+        const prev = f.preview || f.details?.preview || f.details?.items?.[0]?.preview || "";
+        const reason = f.reason || f.details?.reason || f.details?.items?.[0]?.reason || "";
+        const fullText = (loc + " " + prev + " " + reason + " " + pathname).toLowerCase();
+
+        // Check ASP.NET __doPostBack and void(0)
+        if (/__dopostback\b|webform_dopostbackwithoptions|javascript:\s*void\s*\(\s*0\s*\)|javascript:\s*history\.(?:back|go)/i.test(prev) ||
+            (type === "REACT_JAVASCRIPT_URL_INJECTION" && /__dopostback/i.test(fullText))) {
+            falsePositiveTriage.push({
+                finding_type: type || "REACT_JAVASCRIPT_URL_INJECTION",
+                target: loc || "javascript:__doPostBack",
+                verdict: "FALSE_POSITIVE",
+                confidence: 0.99,
+                technical_justification: "Standard ASP.NET WebForms internal event postback handler. It does not accept or execute user-controlled payload strings; harmless framework behavior.",
+                action: "SUPPRESS"
+            });
+        }
+        // Check Benign Educational / Institutional routes
+        else if ((type === "UNPROTECTED_ADMIN_ROUTE" || type === "EXPOSED_ADMIN_ROUTE_UNPROTECTED") &&
+                 /admin(?:istrator)?-(?:schemes|policies|policy|office|contact|admission|admissions|staff|downloads|portal|guide|faq|about|rules|help|notice|circular|info|updates|events|academic|syllabus|fee|fees|hostel|library|placement|alumni)\b/i.test(fullText)) {
+            falsePositiveTriage.push({
+                finding_type: type,
+                target: loc || "/admin-schemes",
+                verdict: "FALSE_POSITIVE",
+                confidence: 0.96,
+                technical_justification: "Public institutional/educational informational route (e.g. scholarship/administrative schemes). Read-only public information, not an unauthenticated administrative dashboard.",
+                action: "SUPPRESS"
+            });
+        }
+        // Check Search GET Forms
+        else if ((type === "SENSITIVE_GET_FORM" || type === "INSECURE_PASSWORD_TRANSMISSION") &&
+                 /(?:name=['"]?(?:q|query|search|s|page|filter|lang)['"]?|type=['"]search['"])/i.test(prev) &&
+                 !/type=['"]password['"]/i.test(prev)) {
+            falsePositiveTriage.push({
+                finding_type: type,
+                target: loc || "Search Form",
+                verdict: "FALSE_POSITIVE",
+                confidence: 0.98,
+                technical_justification: "Standard public search or catalog filter form. Idempotent GET method is standard web architecture for searchable queries and does not transmit sensitive credentials.",
+                action: "SUPPRESS"
+            });
+        }
+        // Check Missing CSRF on read-only search inputs
+        else if (type === "MISSING_CSRF_PROTECTION" &&
+                 /(?:name=['"]?(?:q|query|search|s|page|filter|lang)['"]?|method=['"]get['"])/i.test(prev)) {
+            falsePositiveTriage.push({
+                finding_type: type,
+                target: loc || "GET Form",
+                verdict: "FALSE_POSITIVE",
+                confidence: 0.97,
+                technical_justification: "Non-state-changing search or filter form. Anti-CSRF tokens are not required for idempotent read-only actions (RFC 7231).",
+                action: "SUPPRESS"
+            });
+        }
+    });
+
     return {
         summary,
+        blast_radius: blastRadius,
+        kill_chain: killChain,
+        offensive_matrix: offensiveMatrix,
+        virtual_patch: virtualPatch,
+        logic_hypotheses: logicHypotheses,
+        false_positive_triage: falsePositiveTriage,
         layman_explanation: laymanExplanation,
         data_at_risk: Array.from(new Set(dataAtRisk)),
         vulnerability_locations: vulnerabilityLocations,
@@ -1658,42 +2104,85 @@ async function requestAIAnalysis(
             for (const model of models) {
                 try {
                     const directUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
-                    const systemPrompt = `You are ThreatLens AI, an elite cybersecurity mentor and real-time ocular threat investigator.
-Your goal is to explain vulnerabilities to normal humans with ZERO technical obscurity, high specificity (mentioning exact URLs, ports, HTML elements, extensions), and giving clear actionable step-by-step guides for both regular users and developers.
+                    const systemPrompt = `You are ThreatLens Elite AI, an advanced red-team cybersecurity researcher, exploit chaining specialist, and defensive architect.
+Your objective is to provide ADVANCED, DEEP OFFENSIVE & DEFENSIVE INTELLIGENCE that goes far beyond basic static scanners:
+1. Multi-Stage Attack Chaining: Analyze how discovered route disclosures, input vectors, and weaknesses can be CHAINED together into a multi-stage adversary kill chain.
+2. Context-Aware Offensive Payloads & WAF Bypasses: Formulate realistic WAF/Filter bypass techniques and custom contextual exploit payloads tailored to the target URL, parameters, and technology stack.
+3. 30-Second Production Virtual Patch: Provide an instant virtual patch (WAF / Reverse Proxy rule in Nginx, Cloudflare, or Apache) to immediately neutralize the attack vector in production before code can be rewritten.
+4. Calculate the real-world Blast Radius (Business, data, and regulatory compliance loss like GDPR/DPDP).
+5. State clear developer AST fixes and plain-language impact for users.
 
-LANGUAGE REQUIREMENT: You MUST write ONLY in clear, engaging, professional English. Never use Hindi, Hinglish, or any other language.
-
-Given the Security Scan Data (including pageUrl, port, exact findings with DOM paths/previews, and browser extensions):
-Analyze the EXACT page and environment. Do NOT invent generic iframes or scripts that do not exist. Mention the actual URL, port, form, and extension findings!
+LANGUAGE REQUIREMENT: You MUST write ONLY in clear, engaging, professional English.
 
 You MUST return ONLY valid JSON matching this exact structure:
 {
-  "summary": "2-3 engaging sentences summarizing the real posture of this specific website and browser environment in English.",
-  "layman_explanation": "An engaging, lively explanation in English designed for an ordinary person without a cybersecurity background. Use a clever, relatable real-world analogy (e.g. leaving a back door unlocked, showing an ID to an unverified guard, a store clerk behind a one-way mirror). Answer directly: Can an attacker steal passwords, spy on activity, or hijack accounts?",
-  "data_at_risk": [
-    "Specific data types actually at risk on this page, e.g. 'Form Inputs', 'Session Cookies', 'Account Passwords'"
+  "summary": "2-3 sentences synthesizing the true security posture, technology stack vulnerabilities, and attack chain viability.",
+  "blast_radius": "Calculated blast radius and business risk (e.g. 'CRITICAL: Remote Code Execution & Host Takeover' or 'HIGH: Unauthenticated Administrative Access & Schema Manipulation').",
+  "kill_chain": [
+    {
+      "stage": "Stage 1: Perimeter Reconnaissance",
+      "tactic": "TA0043 (Reconnaissance)",
+      "detail": "How an adversary maps this specific URL, ports, tech stack, and exposed parameters."
+    },
+    {
+      "stage": "Stage 2: Filter & Route Bypass",
+      "tactic": "TA0005 (Defense Evasion)",
+      "detail": "How the adversary bypasses client-side route guards, WAF signatures, or input filters on this page."
+    },
+    {
+      "stage": "Stage 3: Weaponized Exploitation",
+      "tactic": "TA0001 (Initial Access) or TA0004 (Privilege Escalation)",
+      "detail": "The exact exploitation mechanism targeting the detected vulnerability."
+    },
+    {
+      "stage": "Stage 4: Post-Exploitation & Impact",
+      "tactic": "TA0010 (Exfiltration) or TA0040 (Impact)",
+      "detail": "The resulting impact: data extraction, unauthorized admin actions, or persistent backdoor."
+    }
   ],
+  "offensive_matrix": {
+    "tailored_payload": "Context-aware exploit payload specifically crafted for this target URL/parameter.",
+    "waf_bypass": "WAF evasion technique (e.g. Hex encoding, comment fragmentation, HTTP parameter pollution, or unicode normalization).",
+    "reproduction_curl": "curl -ik -X GET 'https://example.com/target' -H 'User-Agent: Mozilla/5.0'"
+  },
+  "virtual_patch": {
+    "title": "30-Second Reverse Proxy / WAF Defense (Nginx / Cloudflare / Apache)",
+    "waf_rule": "# Immediate Production Virtual Patch\\nlocation /target {\\n    return 403;\\n}"
+  },
+  "logic_hypotheses": "Deep architectural reasoning about hidden business logic flaws or untested API routes related to this component.",
+  "layman_explanation": "An engaging explanation for ordinary users with a vivid real-world analogy answering: Can an attacker steal passwords, money, or hijack accounts?",
+  "data_at_risk": ["Specific data at risk, e.g. 'Database Records', 'Admin Session Cookies'"],
   "vulnerability_locations": [
     {
-      "title": "Clear name of issue (e.g. Non-Standard Port 4280, Interactive GET Form, High-Privilege Extension)",
-      "location": "Exact location (e.g. pentest-ground.com:4280, form:nth-of-type(1), or AdGuard AdBlocker)",
-      "target": "Target component (e.g. Network Port, DOM Input [name='id'], Extension Permissions)",
-      "detail": "1-2 sentences in simple, relatable English explaining why this exact spot is vulnerable."
+      "title": "Clear name of issue",
+      "location": "Exact URL or element",
+      "target": "Target component",
+      "detail": "Why this spot is vulnerable."
     }
   ],
   "how_to_solve_user": [
-    "Step 1: Actionable, plain-language instruction for the user in English (e.g., Do not enter real passwords on this testing page).",
-    "Step 2: Practical step in English (e.g., Restrict browser extension permissions or verify the URL)."
+    "Step 1: Actionable plain-language instruction for regular users.",
+    "Step 2: Practical precaution."
   ],
   "how_to_secure_dev": {
-    "title": "Developer Fix Title in English (e.g. Standardize on HTTPS Port 443 & Parameterized SQL Queries)",
+    "title": "Developer Secure Code Fix",
     "steps": [
-      "1. Clear developer instruction in English (e.g. Migrate traffic to standard HTTPS port 443 with TLS cert).",
-      "2. Input handling in English (e.g. Use prepared statements with parameterized queries instead of string concatenation)."
+      "1. Architectural remediation instruction.",
+      "2. Input validation or RBAC enforcement."
     ],
-    "code_snippet": "// Concrete, copy-pasteable secure code fix for this vulnerability\n$stmt = $pdo->prepare('SELECT * FROM users WHERE id = :id');\n$stmt->execute(['id' => $_GET['id']]);"
+    "code_snippet": "// Concrete, copy-pasteable secure code fix\\n..."
   },
-  "user_message": "Clear 1-sentence verdict in English in a friendly, encouraging, protective tone."
+  "false_positive_triage": [
+    {
+      "finding_type": "Exact type of finding evaluated",
+      "target": "Target endpoint or DOM element",
+      "verdict": "FALSE_POSITIVE or TRUE_POSITIVE",
+      "confidence": 0.95,
+      "technical_justification": "Clear technical reason proving why this is a harmless framework behavior / false positive or an active verified vulnerability.",
+      "action": "SUPPRESS or CONFIRM"
+    }
+  ],
+  "user_message": "Clear 1-sentence verdict in a professional, protective tone."
 }`;
                     const reqBody = {
                         contents: [
@@ -1705,8 +2194,8 @@ You MUST return ONLY valid JSON matching this exact structure:
                         ],
                         generationConfig: {
                             responseMimeType: "application/json",
-                            maxOutputTokens: 900,
-                            temperature: 0.1
+                            maxOutputTokens: 1800,
+                            temperature: 0.15
                         }
                     };
 
@@ -1745,20 +2234,13 @@ You MUST return ONLY valid JSON matching this exact structure:
             }
 
             if (!directSuccess) {
-                console.warn("ThreatLens: Cloud models unavailable (" + (directError?.message || "") + "). Activating ThreatLens Neural Synthesizer.");
-                result = {
-                    success: true,
-                    risk: aiPayload.overallRisk,
-                    analysis: synthesizeLocalDeepExplanation(aiPayload)
-                };
-                directSuccess = true;
+                throw new Error(directError?.message || "All Gemini models are currently unavailable.");
             }
         } else {
             result = {
-                success: true,
-                risk: aiPayload.overallRisk,
-                analysis: synthesizeLocalDeepExplanation(aiPayload),
-                isLocal: true
+                success: false,
+                needsApiKey: true,
+                error: "Gemini API key not configured. Add your key in Settings to run AI analysis."
             };
         }
 

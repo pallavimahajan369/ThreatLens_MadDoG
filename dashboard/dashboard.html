@@ -50,6 +50,11 @@
                 </div>
 
                 <div class="card">
+                    <span>Identified CVE / CWE</span>
+                    <strong id="overviewCveCount" class="cve-overview-count">0</strong>
+                </div>
+
+                <div class="card">
                     <span>Extension Security</span>
                     <strong id="extensionRisk">LOW</strong>
                 </div>
@@ -69,8 +74,15 @@
             <h2>Website Security</h2>
             <div class="website-card">
                 <div class="url">
-                    <span>URL</span>
-                    <strong id="websiteUrl">Loading...</strong>
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+                        <div>
+                            <span>URL</span>
+                            <strong id="websiteUrl">Loading...</strong>
+                        </div>
+                        <button id="rescanBtn" class="rescan-target-btn" type="button" title="Purge cached scan and perform a clean live audit of this page">
+                            <span class="btn-icon">🔄</span> Re-Scan Target
+                        </button>
+                    </div>
                 </div>
 
                 <div class="security-grid">
@@ -112,10 +124,20 @@
                         <span>Web Vuln</span>
                         <strong id="webVulnCount">0</strong>
                     </div>
+                    <div>
+                        <span>Identified CVEs</span>
+                        <strong id="cvesCount">0</strong>
+                    </div>
                 </div>
 
                 <div class="findings-list">
-                    <h3>Security Findings</h3>
+                    <div class="findings-header-row">
+                        <h3>Security Findings & Identified CVE / CWE</h3>
+                        <div id="cveBadgePills" class="cve-pill-strip"></div>
+                    </div>
+                    <!-- DEDICATED IDENTIFIED CVE & THREAT INTELLIGENCE MATRIX -->
+                    <div id="cveIntelligenceLedger" class="cve-ledger-container"></div>
+
                     <div id="findingsContainer">
                         No findings
                     </div>
@@ -169,12 +191,14 @@
                     <h2>Ethical Hacker & Security Auditor Suite</h2>
                     <span class="auditor-badge">ACTIVE RECON</span>
                 </div>
-                <button id="exportReportBtn" class="export-report-btn" type="button" title="Download Penetration Testing Audit Report">
-                    <span class="btn-icon">📑</span> Export Pentest Report (.md)
-                </button>
-                <button id="exportBugBountyBtn" class="export-report-btn bugbounty-report-btn" type="button" title="Download HackerOne / Bugcrowd Standard Bug Bounty Report">
-                    <span class="btn-icon">🎯</span> Export Bug Bounty Report (.md)
-                </button>
+                <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                    <button id="exportReportBtn" class="export-report-btn" type="button" title="Download Complete Security Audit Report (.md)">
+                        <span class="btn-icon">📑</span> Export Report (.md)
+                    </button>
+                    <button id="exportPdfBtn" class="export-report-btn" type="button" title="Open Print-Ready HTML Report to Save as PDF">
+                        <span class="btn-icon">🖨️</span> Export PDF
+                    </button>
+                </div>
             </div>
             <p class="auditor-subtitle">Passive attack surface mapping, technology stack fingerprinting, hidden input inspection, and security header auditing for authorized security researchers.</p>
 
@@ -217,118 +241,6 @@
         <!-- ========================= -->
         <!-- AI NEURAL ANALYSIS        -->
         <!-- ========================= -->
-                <!-- ========================= -->
-        <!-- SOC & SIEM CONSOLE        -->
-        <!-- ========================= -->
-        <section class="siem-section" id="siemSection">
-            <div class="siem-header">
-                <div class="siem-title-group">
-                    <div class="siem-badge-row">
-                        <span class="siem-tag">CLIENT-SIDE SIEM</span>
-                        <span class="siem-status-pill">🟢 LOCAL SOC ACTIVE</span>
-                    </div>
-                    <h2>SOC &amp; SIEM Intelligence Console</h2>
-                    <p class="siem-desc">Real-time local event logging, MITRE ATT&amp;CK® threat mapping, and multi-stage incident correlation. Zero data leaves your browser.</p>
-                </div>
-                <div class="siem-actions">
-                    <button id="exportCefBtn" class="siem-btn cef-btn" type="button" title="Export Common Event Format log for Splunk / ArcSight">
-                        <span class="btn-icon">📥</span> Export CEF (Splunk)
-                    </button>
-                    <button id="exportJsonlBtn" class="siem-btn jsonl-btn" type="button" title="Export JSON Lines for Elastic SIEM">
-                        <span class="btn-icon">📥</span> Export JSONL (ELK)
-                    </button>
-                    <button id="exportSyslogBtn" class="siem-btn syslog-btn" type="button" title="Export RFC-5424 Syslog stream">
-                        <span class="btn-icon">📄</span> Export Syslog
-                    </button>
-                    <button id="clearSiemLogsBtn" class="siem-btn clear-btn" type="button" title="Clear recorded SIEM events">
-                        <span class="btn-icon">🧹</span> Clear Logs
-                    </button>
-                </div>
-            </div>
-
-            <!-- SIEM Metrics -->
-            <div class="siem-metrics-grid">
-                <div class="siem-metric-card">
-                    <span class="metric-label">Total Events Logged</span>
-                    <strong id="siemTotalEvents" class="metric-val">0</strong>
-                </div>
-                <div class="siem-metric-card">
-                    <span class="metric-label">Correlated Incidents</span>
-                    <strong id="siemCorrelatedIncidents" class="metric-val alert-val">0</strong>
-                </div>
-                <div class="siem-metric-card">
-                    <span class="metric-label">High / Critical Alerts</span>
-                    <strong id="siemCriticalAlerts" class="metric-val danger-val">0</strong>
-                </div>
-                <div class="siem-metric-card">
-                    <span class="metric-label">Top MITRE Technique</span>
-                    <strong id="siemTopMitre" class="metric-val mitre-val">None</strong>
-                </div>
-            </div>
-
-            <!-- Correlated Incidents Panel -->
-            <div class="siem-incidents-panel">
-                <div class="siem-sub-header">
-                    <h3>⚡ Correlated Multi-Stage Incidents</h3>
-                    <span class="sub-hint">Automated heuristic kill-chain correlation</span>
-                </div>
-                <div id="siemIncidentsList" class="incidents-list">
-                    <div class="empty-hint">No multi-stage incidents correlated yet. Clean security posture.</div>
-                </div>
-            </div>
-
-            <!-- MITRE ATT&CK Matrix Alignment -->
-            <div class="siem-mitre-panel">
-                <div class="siem-sub-header">
-                    <h3>🎯 MITRE ATT&amp;CK® Enterprise Matrix Alignment</h3>
-                    <span class="sub-hint">Detected techniques mapped to tactical kill-chain phases</span>
-                </div>
-                <div id="siemMitreTags" class="mitre-tags-container">
-                    <span class="empty-hint">Evaluating MITRE ATT&amp;CK tactics...</span>
-                </div>
-            </div>
-
-            <!-- Live SOC Event Feed Table -->
-            <div class="siem-feed-panel">
-                <div class="siem-feed-controls">
-                    <div class="feed-title-wrap">
-                        <h3>📋 Real-Time Security Event Stream</h3>
-                        <span id="siemEventCountBadge" class="feed-badge">0 events</span>
-                    </div>
-                    <div class="feed-filters">
-                        <select id="siemSeverityFilter" class="siem-select">
-                            <option value="ALL">All Severities</option>
-                            <option value="CRITICAL">Critical Only</option>
-                            <option value="HIGH">High &amp; Critical</option>
-                            <option value="MEDIUM">Medium+</option>
-                            <option value="LOW">Low / Info</option>
-                        </select>
-                        <input type="text" id="siemSearchFilter" class="siem-input" placeholder="Search event type, target, or MITRE ID..." />
-                    </div>
-                </div>
-
-                <div class="siem-table-container">
-                    <table class="siem-table" id="siemEventsTable">
-                        <thead>
-                            <tr>
-                                <th>Timestamp</th>
-                                <th>Severity</th>
-                                <th>MITRE ATT&amp;CK</th>
-                                <th>Event Type</th>
-                                <th>Target / Location</th>
-                                <th>Finding Summary</th>
-                            </tr>
-                        </thead>
-                        <tbody id="siemEventsTbody">
-                            <tr>
-                                <td colspan="6" class="empty-cell">Listening for browser security events...</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        </section>
-
         <section class="ai-section">
             <div class="ai-section-header">
                 <h2>AI Neural Analysis</h2>
@@ -337,20 +249,113 @@
                 </button>
             </div>
 
-            <!-- Notice Banner when Key is not set -->
-            <div id="aiPromptBanner" class="ai-prompt-banner hidden">
+            <!-- Notice Banner shown when AI key is missing or no real AI analysis is available -->
+            <div id="aiPromptBanner" class="ai-prompt-banner">
                 <div class="banner-left">
-                    <span class="banner-icon">🔑</span>
-                    <span id="aiPromptBannerText">Gemini API Key required to generate AI explanations. Add your free key in Settings below.</span>
+                    <span class="banner-icon">✦</span>
+                    <span id="aiPromptBannerText">Use AI for better detailed analysis. Add your free Gemini API key in Settings below and click "✦ Analyze with AI".</span>
                 </div>
                 <button id="scrollToSettingsBtn" class="banner-link-btn" type="button">Configure in Settings &darr;</button>
             </div>
 
-            <div class="ai-card">
+            <div id="aiAnalysisCard" class="ai-card" style="display: none;">
                 <!-- 1. EXECUTIVE SUMMARY -->
                 <div class="ai-block">
                     <h3>Executive Threat Summary</h3>
                     <p id="aiSummary">AI analysis will appear here.</p>
+                </div>
+
+                <!-- 1B. HEURISTIC MULTI-STAGE ATTACK CHAINING (KILL CHAIN SIMULATION) -->
+                <div id="aiKillChainSection" class="ai-block killchain-block" style="display: none;">
+                    <div class="block-header killchain-header">
+                        <span class="block-icon">⚡</span>
+                        <div class="killchain-title-wrap">
+                            <h3>Heuristic Multi-Stage Attack Chaining (Adversary Kill Chain)</h3>
+                            <span id="aiBlastRadiusBadge" class="blast-radius-badge">EVALUATING BLAST RADIUS</span>
+                        </div>
+                    </div>
+                    <p class="killchain-subtitle">Automated AI correlation of how an adversary can chain detected route disclosures, input vectors, and protocol weaknesses into complete system compromise.</p>
+                    <div id="aiKillChainSteps" class="killchain-steps-container">
+                        <!-- Populated with 4 kill-chain stages -->
+                    </div>
+                </div>
+
+                <!-- 1C. CONTEXT-AWARE EXPLOIT & WAF BYPASS MATRIX (RED TEAM MODE) -->
+                <div id="aiRedTeamSection" class="ai-block redteam-block" style="display: none;">
+                    <div class="block-header redteam-header">
+                        <span class="block-icon">⚔️</span>
+                        <div class="redteam-title-wrap">
+                            <h3>Context-Aware Exploit & WAF Bypass Matrix (Red Team Mode)</h3>
+                            <span class="redteam-tag">OFFENSIVE INTEL</span>
+                        </div>
+                    </div>
+                    <p class="redteam-subtitle">AI-synthesized target-specific exploit payloads, filter evasion tactics, and copyable reproduction commands for authorized security testing.</p>
+                    <div class="redteam-grid">
+                        <div class="redteam-box">
+                            <div class="redteam-box-header">
+                                <span>🎯 Target-Tailored Verification Payload</span>
+                                <button type="button" id="copyAiPayloadBtn" class="copy-code-btn">📋 Copy</button>
+                            </div>
+                            <pre><code id="aiTailoredPayloadText"></code></pre>
+                        </div>
+                        <div class="redteam-box">
+                            <div class="redteam-box-header">
+                                <span>🛡️ WAF / Filter Bypass Variant (Cloudflare/ModSec Evasion)</span>
+                                <button type="button" id="copyAiWafBtn" class="copy-code-btn">📋 Copy</button>
+                            </div>
+                            <pre><code id="aiWafBypassText"></code></pre>
+                        </div>
+                    </div>
+                    <div class="redteam-box curl-box">
+                        <div class="redteam-box-header">
+                            <span>💻 One-Liner PoC Terminal Command (cURL / Burp)</span>
+                            <button type="button" id="copyAiCurlBtn" class="copy-code-btn">📋 Copy cURL</button>
+                        </div>
+                        <pre><code id="aiCurlCommandText"></code></pre>
+                    </div>
+                </div>
+
+                <!-- 1D. 30-SECOND REVERSE PROXY / WAF VIRTUAL PATCH -->
+                <div id="aiVirtualPatchSection" class="ai-block vpatch-block" style="display: none;">
+                    <div class="block-header vpatch-header">
+                        <span class="block-icon">🛡️</span>
+                        <div class="vpatch-title-wrap">
+                            <h3 id="aiVpatchTitle">30-Second Production Virtual Patch (Reverse Proxy / WAF Defense)</h3>
+                            <span class="vpatch-tag">DEV-OPS READY</span>
+                        </div>
+                    </div>
+                    <p class="vpatch-subtitle">Immediate network-edge mitigation (Nginx / Cloudflare / Apache) to block attack traffic in 30 seconds before application code is modified.</p>
+                    <div class="dev-code-box">
+                        <div class="code-box-header">
+                            <span>🛠️ Edge WAF / Reverse Proxy Directive</span>
+                            <button type="button" id="copyAiVpatchBtn" class="copy-code-btn">📋 Copy Rule</button>
+                        </div>
+                        <pre><code id="aiVpatchCodeSnippet"></code></pre>
+                    </div>
+                </div>
+
+                <!-- 1E. ARCHITECTURAL BUSINESS LOGIC HYPOTHESES -->
+                <div id="aiLogicSection" class="ai-block logic-block" style="display: none;">
+                    <div class="block-header logic-header">
+                        <span class="block-icon">🧠</span>
+                        <h3>Architectural & Business Logic Vulnerability Hypotheses</h3>
+                    </div>
+                    <p id="aiLogicHypothesesText" class="logic-text"></p>
+                </div>
+
+                <!-- 1F. AI AUTONOMOUS FALSE-POSITIVE TRIAGE CONSOLE -->
+                <div id="aiTriageSection" class="ai-block triage-block" style="display: none;">
+                    <div class="block-header triage-header">
+                        <span class="block-icon">🛡️</span>
+                        <div class="triage-title-wrap">
+                            <h3>AI Autonomous False-Positive Triage & Filter</h3>
+                            <span id="aiTriageCountBadge" class="triage-count-badge">0 FALSE POSITIVES SUPPRESSED</span>
+                        </div>
+                    </div>
+                    <p class="triage-subtitle">ThreatLens AI cross-examines flagged patterns against real-world application architectures to eliminate bogus alerts and alert fatigue.</p>
+                    <div id="aiTriageItemsList" class="triage-items-list">
+                        <!-- Populated with suppressed items and justifications -->
+                    </div>
                 </div>
 
                 <!-- 2. LAYMAN EXPLANATION & WHAT THIS MEANS FOR YOU -->
@@ -616,7 +621,6 @@
 
     <script src="../content/cve-registry.js"></script>
     <script src="../content/security-auditor.js"></script>
-    <script src="../content/siem-engine.js"></script>
     <script src="dashboard.js"></script>
 
 </body>

@@ -219,37 +219,45 @@ function analyzeScriptIframeSecurity(providedCsp = null) {
     // =========================================
 
     const dangerousAPIs = [
-        "eval(",
-        "document.write(",
-        "innerHTML",
-        "outerHTML",
-        "insertAdjacentHTML",
-        "setTimeout(",
-        "setInterval("
+        { label: "eval(", test: (c) => /\beval\s*\(/.test(c), match: (l) => /\beval\s*\(/.test(l) },
+        { label: "new Function(", test: (c) => /\bnew\s+Function\s*\(/.test(c), match: (l) => /\bnew\s+Function\s*\(/.test(l) },
+        { label: "document.write(", test: (c) => /\bdocument\.write(?:ln)?\s*\(/.test(c), match: (l) => /\bdocument\.write(?:ln)?\s*\(/.test(l) },
+        { label: "innerHTML", test: (c) => /\.innerHTML\s*=/.test(c), match: (l) => /\.innerHTML\s*=/.test(l) },
+        { label: "outerHTML", test: (c) => /\.outerHTML\s*=/.test(c), match: (l) => /\.outerHTML\s*=/.test(l) },
+        { label: "insertAdjacentHTML", test: (c) => /\.insertAdjacentHTML\s*\(/.test(c), match: (l) => /\.insertAdjacentHTML\s*\(/.test(l) },
+        { label: "setTimeout(string)", test: (c) => /\bsetTimeout\s*\(\s*["'`]/.test(c), match: (l) => /\bsetTimeout\s*\(\s*["'`]/.test(l) },
+        { label: "setInterval(string)", test: (c) => /\bsetInterval\s*\(\s*["'`]/.test(c), match: (l) => /\bsetInterval\s*\(\s*["'`]/.test(l) }
     ];
 
     let dangerousAPICount = 0;
     const dangerousAPIItems = [];
 
     inlineScripts.forEach((script, scriptIdx) => {
+        const scriptType = (script.getAttribute("type") || "").toLowerCase();
+        // Skip non-executable JSON/data script blocks (e.g., application/ld+json)
+        if (scriptType && !scriptType.includes("javascript") && scriptType !== "module") return;
+
         const code = script.textContent || "";
+        // Skip Next.js App Router / RSC serialized hydration payloads (data, not executed code sinks)
+        if (/^\s*\(?self\.__next_f\s*=/.test(code) || /^\s*self\.__next_f\.push\(/.test(code)) return;
+
         const lines = code.split("\n");
 
         dangerousAPIs.forEach((api) => {
-            if (code.includes(api)) {
+            if (api.test(code)) {
                 dangerousAPICount++;
 
-                const matchedLine = lines.find((l) => l.includes(api)) || api;
+                const matchedLine = lines.find((l) => api.match(l)) || api.label;
                 const parent = script.parentElement ? script.parentElement.tagName.toLowerCase() : "dom";
                 const domPath = getScriptDomPath(script);
 
                 if (dangerousAPIItems.length < 20) {
                     dangerousAPIItems.push({
-                        title: `API Reference: ${api.replace("(", "")}`,
+                        title: `API Reference: ${api.label.replace("(", "")}`,
                         location: `<script> inside <${parent}> tag`,
                         preview: matchedLine.trim().slice(0, 260),
                         type: "Dangerous JavaScript API",
-                        detail: `Found in inline script #${scriptIdx + 1} (${api})`,
+                        detail: `Found in inline script #${scriptIdx + 1} (${api.label})`,
                         pageUrl: currentPageUrl,
                         fileName: `Inline in HTML (${docFile})`,
                         sourceUrl: currentPageUrl,
@@ -415,8 +423,10 @@ function analyzeScriptIframeSecurity(providedCsp = null) {
     // 7. HIDDEN IFRAMES
     // =========================================
 
-    let hiddenIframeCount = 0;
-    const hiddenIframeItems = [];
+    let riskyHiddenIframeCount = 0;
+    let benignHiddenIframeCount = 0;
+    const riskyHiddenIframeItems = [];
+    const benignHiddenIframeItems = [];
 
     iframes.forEach((iframe, idx) => {
         try {
@@ -432,23 +442,46 @@ function analyzeScriptIframeSecurity(providedCsp = null) {
                 iframe.hasAttribute("hidden");
 
             if (hiddenByStyle || hiddenByAttribute) {
-                hiddenIframeCount++;
-                const src = iframe.getAttribute("src") || "(no src)";
-                if (hiddenIframeItems.length < 10) {
-                    const fileName = src.startsWith("http") ? getScriptFileName(src) : "hidden-frame";
-                    const domPath = getScriptDomPath(iframe);
-                    hiddenIframeItems.push({
-                        title: `Hidden Iframe #${idx + 1}`,
-                        location: `<iframe> tag (Hidden)`,
-                        preview: src,
-                        type: "Invisible Frame",
-                        detail: hiddenByAttribute ? "Attribute: hidden" : `Style: ${style.display === "none" ? "display:none" : "visibility:hidden"}`,
-                        pageUrl: currentPageUrl,
-                        fileName: fileName,
-                        sourceUrl: src,
-                        sourceType: "Hidden Frame Element",
-                        domPath: domPath
-                    });
+                const rawSrc = (iframe.getAttribute("src") || "").trim();
+                const displaySrc = rawSrc || "(no src)";
+                let isRisky = false;
+
+                if (/^(?:javascript|data):/i.test(rawSrc)) {
+                    isRisky = true;
+                } else if (rawSrc && rawSrc !== "about:blank") {
+                    try {
+                        const frameUrl = new URL(rawSrc, window.location.href);
+                        if (frameUrl.origin !== window.location.origin) {
+                            const host = frameUrl.hostname.toLowerCase();
+                            const isVerified = TRUSTED_IFRAME_PROVIDERS.some(d => host === d || host.endsWith("." + d));
+                            if (!isVerified) {
+                                isRisky = true;
+                            }
+                        }
+                    } catch (e) {}
+                }
+
+                const fileName = displaySrc.startsWith("http") ? getScriptFileName(displaySrc) : "hidden-frame";
+                const domPath = getScriptDomPath(iframe);
+                const item = {
+                    title: `Hidden Iframe #${idx + 1}`,
+                    location: `<iframe> tag (Hidden)`,
+                    preview: displaySrc,
+                    type: isRisky ? "Unverified Hidden External Frame" : "Benign Hidden Frame",
+                    detail: hiddenByAttribute ? "Attribute: hidden" : `Style: ${style.display === "none" ? "display:none" : "visibility:hidden"}`,
+                    pageUrl: currentPageUrl,
+                    fileName: fileName,
+                    sourceUrl: displaySrc,
+                    sourceType: "Hidden Frame Element",
+                    domPath: domPath
+                };
+
+                if (isRisky) {
+                    riskyHiddenIframeCount++;
+                    if (riskyHiddenIframeItems.length < 10) riskyHiddenIframeItems.push(item);
+                } else {
+                    benignHiddenIframeCount++;
+                    if (benignHiddenIframeItems.length < 10) benignHiddenIframeItems.push(item);
                 }
             }
         } catch (error) {
@@ -456,17 +489,32 @@ function analyzeScriptIframeSecurity(providedCsp = null) {
         }
     });
 
-    if (hiddenIframeCount > 0) {
+    if (riskyHiddenIframeCount > 0) {
         findings.push({
             category: "IFRAME",
             type: "HIDDEN_IFRAME",
             severity: "MEDIUM",
-            reason: `${hiddenIframeCount} hidden iframe(s) detected`,
+            reason: `${riskyHiddenIframeCount} unverified hidden external iframe(s) detected`,
             details: {
-                title: "Hidden Iframes Detected",
-                items: hiddenIframeItems,
-                riskExplanation: "Hidden or invisible iframes are frequently utilized by malvertising, unauthorized tracking networks, or session-hijacking scripts to perform background requests without user visibility.",
-                solution: "1. Review necessity of hidden iframes; replace with Fetch / AJAX APIs where possible.\n2. Apply sandbox attributes to prevent top-level navigation by hidden frames.\n3. Audit all third-party analytics and ad tags."
+                title: "Unverified Hidden External Iframes",
+                items: riskyHiddenIframeItems,
+                riskExplanation: "Hidden iframes loading unverified external URLs (or javascript:/data: payloads) can perform background tracking, clickjacking, or drive-by requests without user visibility.",
+                solution: "1. Confirm the external iframe origin is trusted and required.\n2. Apply sandbox attributes to restrict frame privileges.\n3. Enforce CSP frame-src to whitelist allowed origins."
+            }
+        });
+    }
+
+    if (benignHiddenIframeCount > 0) {
+        findings.push({
+            category: "IFRAME",
+            type: "HIDDEN_IFRAME_BENIGN",
+            severity: "LOW",
+            reason: `${benignHiddenIframeCount} empty/verified hidden helper iframe(s) detected (informational)`,
+            details: {
+                title: "Empty / Verified Hidden Helper Iframes",
+                items: benignHiddenIframeItems,
+                riskExplanation: "Empty, about:blank, same-origin, or verified-provider (e.g., PayPal, Google, Cloudflare) hidden iframes are commonly used for legitimate SDK messaging and analytics.",
+                solution: "No immediate action required. Keep CSP frame-src restricted to trusted origins."
             }
         });
     }

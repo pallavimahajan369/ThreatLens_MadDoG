@@ -101,11 +101,27 @@ function sanitizeReason(reason) {
         .slice(0, 400);
 }
 
+const INVENTORY_NOISE_TYPES = new Set([
+    "EXTERNAL_SCRIPT",
+    "EXTERNAL_SCRIPTS",
+    "INLINE_SCRIPT",
+    "EXTERNAL_RESOURCE",
+    "IFRAME",
+    "IFRAME_DETECTED",
+    "HIDDEN_ELEMENTS",
+    "EMAIL",
+    "VERIFIED_THIRD_PARTY_IFRAME",
+    "HIDDEN_IFRAME_BENIGN",
+    "PASSWORD_FIELD",
+    "SENSITIVE_INPUT",
+    "FORMS"
+]);
+
 function sanitizeFindings(findings) {
     if (!Array.isArray(findings)) return [];
 
-    // Filter out non-threat informational signals
-    const threats = findings.filter(f => f && f.type && !f.type.startsWith("NO_"));
+    // Filter out non-threat informational and page-inventory noise signals
+    const threats = findings.filter(f => f && f.type && !f.type.startsWith("NO_") && !INVENTORY_NOISE_TYPES.has(f.type));
     const severityRank = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 };
     const uniqueMap = new Map();
 
@@ -196,7 +212,8 @@ function buildAISecurityPayload(scan) {
         .map(e => ({
             name: e.name || "Unknown Extension",
             risk: e.risk || "MEDIUM",
-            permissions: (e.permissions || []).slice(0, 6)
+            permissions: (e.permissions || []).slice(0, 6),
+            findings: (e.findings || []).map(f => sanitizeReason(f.reason || "").slice(0, 100)).slice(0, 3)
         }));
 
     let extensionRisk = "LOW";
@@ -214,6 +231,26 @@ function buildAISecurityPayload(scan) {
         "SAFE"
     );
 
+    const audit = source.securityAudit || {};
+    const hca = audit.headerCookieAudit || {};
+    const rawHeaders = hca.headers || {};
+    const securityHeaders = {
+        https: hca.isHttps !== false,
+        csp: !!(hca.csp && hca.csp.isActive) ? (hca.csp.summary || "ACTIVE") : "MISSING",
+        hsts: rawHeaders.hsts || hca.hsts ? "PRESENT" : "MISSING",
+        xFrameOptions: rawHeaders.xFrameOptions || hca.xFrameOptions ? "PRESENT" : "MISSING",
+        xContentTypeOptions: rawHeaders.xContentTypeOptions ? "PRESENT" : "MISSING",
+        referrerPolicy: rawHeaders.referrerPolicy ? "PRESENT" : "MISSING",
+        permissionsPolicy: rawHeaders.permissionsPolicy ? "PRESENT" : "MISSING"
+    };
+    const cookieNamesMissingHttpOnly = (hca.cookieHygiene?.insecureCookies || [])
+        .map(c => sanitizeReason(String(c.name || "")).slice(0, 50))
+        .filter(Boolean)
+        .slice(0, 10);
+    const technologies = (audit.technologies || [])
+        .map(t => `${sanitizeReason(t.name || "").slice(0, 30)} (${sanitizeReason(t.category || "").slice(0, 25)})`)
+        .slice(0, 10);
+
     return {
         pageUrl: sanitizeUrl(pageUrl).slice(0, 200),
         hostname,
@@ -222,6 +259,10 @@ function buildAISecurityPayload(scan) {
         overallRisk: safeEnum(source.overallRisk || websiteRisk, ALLOWED_RISKS, "SAFE"),
         websiteRisk,
         extensionRisk,
+        technologies,
+        discoveredEndpointCount: (audit.attackSurface?.discoveredEndpoints || []).length,
+        securityHeaders,
+        cookieNamesMissingHttpOnly,
         findings: sanitizeFindings(findings),
         extensions: notableExtensions,
         correlations: sanitizeCorrelations(source.risk?.reasons)
