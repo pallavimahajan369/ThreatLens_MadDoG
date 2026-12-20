@@ -22,9 +22,9 @@ function isLegacyFalsePositiveFinding(f) {
         if (!hasDangerousSink && !hasTaint) return true;
     }
 
-    // 2. Benign institutional/educational administrative words (e.g. /admin-schemes)
+    // 2. Benign institutional/educational administrative words & standard WordPress core endpoints
     if (type === "UNPROTECTED_ADMIN_ROUTE" || type === "EXPOSED_ADMIN_ROUTE_UNPROTECTED") {
-        const benignAdminWords = /admin(?:istrator)?-(?:schemes|policies|policy|office|contact|admission|admissions|staff|downloads|portal|guide|faq|about|rules|help|notice|circular|info|updates|events|academic|syllabus|fee|fees|hostel|library|placement|alumni)\b/i;
+        const benignAdminWords = /admin(?:istrator)?-(?:schemes|policies|policy|office|contact|admission|admissions|staff|downloads|portal|guide|faq|about|rules|help|notice|circular|info|updates|events|academic|syllabus|fee|fees|hostel|library|placement|alumni|ajax|post|bar|assets|css|js|images|icons|fonts|styles|scripts|menu|widget|theme|header|footer|color)\b/i;
         if (benignAdminWords.test(loc) || benignAdminWords.test(prev) || benignAdminWords.test(reason)) {
             return true;
         }

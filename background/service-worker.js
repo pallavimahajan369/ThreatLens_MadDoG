@@ -131,6 +131,43 @@ if (chrome.webRequest && chrome.webRequest.onHeadersReceived) {
 
 // Clean up tab headers and badge timers on tab close
 const badgeBlinkTimers = new Map();
+let cachedBaseIconBitmap = null;
+
+async function getBaseIconBitmap() {
+    if (cachedBaseIconBitmap) return cachedBaseIconBitmap;
+    const iconUrl = chrome.runtime.getURL("icons/icon32.png");
+    const res = await fetch(iconUrl);
+    const blob = await res.blob();
+    cachedBaseIconBitmap = await createImageBitmap(blob);
+    return cachedBaseIconBitmap;
+}
+
+async function setColoredIconDot(tabId, dotColor) {
+    try {
+        const bitmap = await getBaseIconBitmap();
+        const canvas = new OffscreenCanvas(32, 32);
+        const ctx = canvas.getContext("2d");
+        ctx.clearRect(0, 0, 32, 32);
+        ctx.drawImage(bitmap, 0, 0, 32, 32);
+
+        if (dotColor) {
+            ctx.beginPath();
+            ctx.arc(24, 24, 7.2, 0, Math.PI * 2);
+            ctx.fillStyle = "#0f172a";
+            ctx.fill();
+
+            ctx.beginPath();
+            ctx.arc(24, 24, 5.4, 0, Math.PI * 2);
+            ctx.fillStyle = dotColor;
+            ctx.fill();
+        }
+
+        const imageData = ctx.getImageData(0, 0, 32, 32);
+        await chrome.action.setIcon({ tabId, imageData });
+    } catch (e) {
+        // Ignore if tab closed before icon update
+    }
+}
 
 function clearBadgeBlink(tabId) {
     const timer = badgeBlinkTimers.get(tabId);
@@ -147,52 +184,45 @@ function updateActionBadge(tabId, websiteRiskLevel, reasons = []) {
     const level = String(websiteRiskLevel || "SAFE").toUpperCase();
     const topReason = Array.isArray(reasons) && reasons.length > 0 ? String(reasons[0]).slice(0, 120) : "";
 
+    // Always keep text badge empty — pure color indicator dot only (no symbols)
+    chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+
     try {
         if (level === "CRITICAL") {
             chrome.action.setTitle({ tabId, title: `ThreatLens: CRITICAL RISK${topReason ? " — " + topReason : ""}` }).catch(() => {});
-            chrome.action.setBadgeText({ tabId, text: "!!" }).catch(() => {});
-            chrome.action.setBadgeBackgroundColor({ tabId, color: "#dc2626" }).catch(() => {});
+            setColoredIconDot(tabId, "#dc2626");
             let tick = 0;
             const timer = setInterval(() => {
                 tick++;
-                const bright = tick % 2 === 1;
-                chrome.action.setBadgeBackgroundColor({ tabId, color: bright ? "#ef4444" : "#450a0a" }).catch(() => clearBadgeBlink(tabId));
-                chrome.action.setBadgeText({ tabId, text: bright ? "!!" : "⚠" }).catch(() => clearBadgeBlink(tabId));
+                setColoredIconDot(tabId, tick % 2 === 1 ? "#ef4444" : null);
                 if (tick >= 14) {
                     clearBadgeBlink(tabId);
-                    chrome.action.setBadgeBackgroundColor({ tabId, color: "#dc2626" }).catch(() => {});
-                    chrome.action.setBadgeText({ tabId, text: "!!" }).catch(() => {});
+                    setColoredIconDot(tabId, "#dc2626");
                 }
             }, 380);
             badgeBlinkTimers.set(tabId, timer);
         } else if (level === "HIGH") {
             chrome.action.setTitle({ tabId, title: `ThreatLens: HIGH RISK${topReason ? " — " + topReason : ""}` }).catch(() => {});
-            chrome.action.setBadgeText({ tabId, text: "!" }).catch(() => {});
-            chrome.action.setBadgeBackgroundColor({ tabId, color: "#ef4444" }).catch(() => {});
+            setColoredIconDot(tabId, "#ef4444");
             let tick = 0;
             const timer = setInterval(() => {
                 tick++;
-                const on = tick % 2 === 1;
-                chrome.action.setBadgeBackgroundColor({ tabId, color: on ? "#ef4444" : "#7f1d1d" }).catch(() => clearBadgeBlink(tabId));
-                chrome.action.setBadgeText({ tabId, text: on ? "!" : "" }).catch(() => clearBadgeBlink(tabId));
+                setColoredIconDot(tabId, tick % 2 === 1 ? "#ef4444" : null);
                 if (tick >= 10) {
                     clearBadgeBlink(tabId);
-                    chrome.action.setBadgeBackgroundColor({ tabId, color: "#ef4444" }).catch(() => {});
-                    chrome.action.setBadgeText({ tabId, text: "!" }).catch(() => {});
+                    setColoredIconDot(tabId, "#ef4444");
                 }
             }, 480);
             badgeBlinkTimers.set(tabId, timer);
         } else if (level === "MEDIUM") {
             chrome.action.setTitle({ tabId, title: `ThreatLens: MEDIUM RISK${topReason ? " — " + topReason : ""}` }).catch(() => {});
-            chrome.action.setBadgeBackgroundColor({ tabId, color: "#f59e0b" }).catch(() => {});
-            chrome.action.setBadgeText({ tabId, text: "!" }).catch(() => {});
+            setColoredIconDot(tabId, "#f59e0b");
         } else if (level === "LOW") {
-            chrome.action.setTitle({ tabId, title: "ThreatLens: LOW (No major threats)" }).catch(() => {});
-            chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+            chrome.action.setTitle({ tabId, title: `ThreatLens: LOW RISK${topReason ? " — " + topReason : " (No major threats)"}` }).catch(() => {});
+            setColoredIconDot(tabId, "#0ea5e9");
         } else {
             chrome.action.setTitle({ tabId, title: "ThreatLens: SAFE" }).catch(() => {});
-            chrome.action.setBadgeBackgroundColor({ tabId, color: "#16a34a" }).catch(() => {});
-            chrome.action.setBadgeText({ tabId, text: "✓" }).catch(() => {});
+            setColoredIconDot(tabId, "#22c55e");
         }
     } catch (e) {}
 }

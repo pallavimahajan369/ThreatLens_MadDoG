@@ -32,7 +32,7 @@ It runs **100% locally inside your browser** with zero backend servers. Unlike n
 |---|---|
 | 🎯 **OWASP Top 10 & CVE Engine** | Passive signature checks for SQL Injection, Command Injection, Path Traversal / LFI, File Upload, Reflected/Stored/DOM XSS, CSRF, Open Redirects, and real-world CVEs (e.g., **CVE-2024-4577**, **CVE-2020-11022**). |
 | 🧹 **Zero-Noise Risk Scoring** | Cleanly separates real security risks from harmless page inventory (external/inline scripts, resources, empty/verified hidden iframes, public emails, SPA/newsletter email forms, Next.js hydration blocks). |
-| 🔔 **Instant Visual Risk Alerts** | **Pinned:** Per-tab toolbar badge (`✓` green SAFE, `!` amber MEDIUM, blinking red `!` HIGH, fast-blinking `!!` CRITICAL) with hover tooltip. **Unpinned:** Subtle Shadow DOM pulsing alert pill on `HIGH`/`CRITICAL` pages only. |
+| 🔔 **Instant Visual Risk Alerts** | **Pinned:** Clean corner color dot drawn on the toolbar icon (`green` SAFE, `blue` LOW, `amber` MEDIUM, blinking `red` HIGH, fast-blinking `red` CRITICAL) with zero symbol clutter and hover tooltip. **Unpinned:** Subtle Shadow DOM pulsing alert pill on `HIGH`/`CRITICAL` pages only. |
 | 🛡️ **Live HTTP Security Headers & Cookies** | Captures real response headers via `webRequest.onHeadersReceived` (`CSP`, `HSTS`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `Server`/`X-Powered-By` banners) and lists exact session/auth-like cookie names missing `HttpOnly` (values never exposed). |
 | 🔑 **Hardcoded Secret Leak Scanner** | Detects high-confidence leaked secrets in inline `<script>` blocks (Stripe live keys, GitHub PATs, Slack tokens, AWS keys, OpenAI keys, private key blocks) with automatic `[REDACTED]` masking. |
 | 🕵️ **Recon & Attack Surface Suite** | Passive tech stack fingerprinting (`React`, `Next.js`, `Nuxt.js`, `Cloudflare`, `jQuery`, etc.), internal API route discovery, hidden form parameters, and CSP mitigation parsing (`Strict Nonce/Hash`, `unsafe-inline`, `unsafe-eval`). |
@@ -142,11 +142,11 @@ ThreatLens_MadDoG/
 ### Step 2: Watch Toolbar & In-Page Alerts
 
 - **Pinned to toolbar:** Click the puzzle icon (🧩) and pin **ThreatLens**.
-  - Green **`✓`** → `SAFE`
-  - Blank → `LOW` (no major threats)
-  - Amber **`!`** → `MEDIUM`
-  - Blinking red **`!`** → `HIGH` (hover for reason)
-  - Fast-blinking red **`!!`** → `CRITICAL` (hover for reason)
+  - **Green dot** → `SAFE`
+  - **Blue dot** → `LOW` (no major threats)
+  - **Amber dot** → `MEDIUM`
+  - **Blinking red dot** → `HIGH` (hover for reason)
+  - **Fast-blinking red dot** → `CRITICAL` (hover for reason)
 - **Not pinned:** If a website triggers **`HIGH`** or **`CRITICAL`** risk, ThreatLens shows a dismissible pulsing red alert pill in the bottom-right corner — click it to jump straight into the dashboard for that tab.
 
 *(Toolbar and in-page alerts are driven strictly by **website risk**, so normal high-permission extensions like AdBlockers won't trigger false red alerts on every site.)*
