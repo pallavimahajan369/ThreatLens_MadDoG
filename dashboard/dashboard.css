@@ -3569,12 +3569,53 @@ h2::before {
 /* AI AUTONOMOUS FALSE-POSITIVE TRIAGE UI                    */
 /* ========================================================= */
 
+.ai-filtered-notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.2) 0%, rgba(6, 95, 70, 0.35) 100%);
+    border: 2px solid #10b981;
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin: 10px 0 14px 0;
+    cursor: pointer;
+    box-shadow: 0 0 18px rgba(16, 185, 129, 0.18);
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ai-filtered-notice:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 4px 22px rgba(16, 185, 129, 0.3);
+}
+
+.ai-filtered-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: #ecfdf5;
+    font-size: 14px;
+}
+
+.ai-filtered-icon {
+    font-size: 18px;
+}
+
+.ai-filtered-link {
+    font-size: 12.5px;
+    font-weight: 800;
+    color: #6ee7b7;
+    white-space: nowrap;
+}
+
 .triage-block {
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.08) 0%, rgba(6, 78, 59, 0.15) 100%);
-    border: 1px solid rgba(16, 185, 129, 0.4);
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.18) 0%, rgba(6, 78, 59, 0.32) 100%);
+    border: 2px solid #10b981;
+    border-left: 6px solid #34d399;
     border-radius: 12px;
-    padding: 18px 20px;
-    margin-top: 14px;
+    padding: 20px 22px;
+    margin: 0 0 18px 0;
+    box-shadow: 0 0 24px rgba(16, 185, 129, 0.22);
 }
 
 .triage-header {
@@ -3595,26 +3636,29 @@ h2::before {
 
 .triage-title-wrap h3 {
     margin: 0 !important;
-    font-size: 15px !important;
-    color: #6ee7b7 !important;
+    font-size: 17px !important;
+    font-weight: 800 !important;
+    color: #ecfdf5 !important;
+    letter-spacing: 0.2px;
 }
 
 .triage-count-badge {
-    background: rgba(16, 185, 129, 0.2);
-    border: 1px solid rgba(16, 185, 129, 0.5);
-    color: #34d399;
-    font-size: 11px;
-    font-weight: 800;
-    padding: 3px 10px;
-    border-radius: 14px;
+    background: #10b981;
+    border: 1px solid #6ee7b7;
+    color: #022c22;
+    font-size: 11.5px;
+    font-weight: 900;
+    padding: 4px 12px;
+    border-radius: 999px;
     letter-spacing: 0.5px;
-    box-shadow: 0 0 10px rgba(16, 185, 129, 0.2);
+    box-shadow: 0 0 12px rgba(16, 185, 129, 0.35);
 }
 
 .triage-subtitle {
-    font-size: 12px !important;
-    color: #a7f3d0 !important;
-    margin: 0 0 14px 0 !important;
+    font-size: 13px !important;
+    color: #d1fae5 !important;
+    margin: 4px 0 14px 0 !important;
+    font-weight: 500;
 }
 
 .triage-items-list {
@@ -3624,11 +3668,11 @@ h2::before {
 }
 
 .triage-item-card {
-    background: rgba(15, 23, 42, 0.65);
-    border: 1px solid rgba(16, 185, 129, 0.25);
-    border-left: 3px solid #10b981;
-    border-radius: 8px;
-    padding: 12px 14px;
+    background: rgba(2, 44, 34, 0.65);
+    border: 1px solid rgba(52, 211, 153, 0.45);
+    border-left: 4px solid #34d399;
+    border-radius: 10px;
+    padding: 14px 16px;
 }
 
 .triage-item-header {
@@ -3637,29 +3681,29 @@ h2::before {
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
-    margin-bottom: 6px;
+    margin-bottom: 8px;
 }
 
 .triage-item-target {
-    font-size: 13px;
-    font-weight: 750;
-    color: #f1f5f9;
+    font-size: 14px;
+    font-weight: 800;
+    color: #ffffff;
     font-family: monospace;
 }
 
 .triage-verdict-tag {
-    background: rgba(16, 185, 129, 0.2);
-    color: #34d399;
-    border: 1px solid rgba(16, 185, 129, 0.4);
-    font-size: 11px;
-    font-weight: 750;
-    padding: 2px 8px;
-    border-radius: 4px;
+    background: rgba(16, 185, 129, 0.28);
+    color: #6ee7b7;
+    border: 1px solid #34d399;
+    font-size: 11.5px;
+    font-weight: 800;
+    padding: 3px 10px;
+    border-radius: 6px;
 }
 
 .triage-justification {
-    font-size: 12.5px !important;
-    color: #cbd5e1 !important;
-    line-height: 1.5 !important;
+    font-size: 13px !important;
+    color: #ecfdf5 !important;
+    line-height: 1.55 !important;
     margin: 0 !important;
 }

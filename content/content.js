@@ -304,11 +304,18 @@ function scanPage(reason = "page-load") {
     }
 }
 
-// Listen for on-demand scan requests (from popup or dashboard)
+// Listen for on-demand scan requests and AI risk alert updates
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request && (request.action === "REQUEST_SCAN" || request.type === "REQUEST_SCAN")) {
         const res = scanPage("on-demand");
         sendResponse({ success: true, data: res });
+        return true;
+    }
+    if (request && request.type === "UPDATE_RISK_ALERT") {
+        try {
+            updateInPageThreatAlert(request.risk);
+        } catch (e) {}
+        sendResponse({ success: true });
         return true;
     }
 });

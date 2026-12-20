@@ -1213,19 +1213,89 @@ chrome.runtime.onMessage.addListener(
                                             
                                            
                                         // ==========================================
-                                        // 100% LOCAL DETERMINISTIC SECURITY SCANNING
+                                        // SMART AUTO-AI TRIAGE (HIGH / CRITICAL ONLY)
+                                        // Protects free Gemini API quota by only auto-running
+                                        // when the WEBSITE itself triggers HIGH or CRITICAL risk.
                                         // ==========================================
-                                        // Do not generate fake local AI summaries.
-                                        // Clear stale AI results when fingerprint changes so the user
-                                        // runs real Gemini AI analysis on demand.
-                                        chrome.storage.local.remove([
-                                            `ai_analysis_${tabId}`,
-                                            "latest_ai_analysis"
-                                        ], () => {
-                                            chrome.storage.local.set({
-                                                [`ai_fingerprint_${tabId}`]: currentFingerprint
+                                        const isUrgentWebsite = aiWebsiteRisk === "HIGH" || aiWebsiteRisk === "CRITICAL";
+                                        const keyCfg = isUrgentWebsite ? await getStorage(["geminiApiKey"]) : {};
+                                        const savedGeminiKey = keyCfg?.geminiApiKey ? keyCfg.geminiApiKey.trim() : "";
+
+                                        if (isUrgentWebsite && savedGeminiKey) {
+                                            await setStorage({ [`ai_fingerprint_${tabId}`]: currentFingerprint });
+                                            try {
+                                                const aiResult = await requestAIAnalysis(aiPayload, tabId, savedGeminiKey);
+                                                const triageList = Array.isArray(aiResult?.analysis?.false_positive_triage)
+                                                    ? aiResult.analysis.false_positive_triage
+                                                    : [];
+                                                const suppressed = triageList.filter(
+                                                    t => t && (t.action === "SUPPRESS" || t.verdict === "FALSE_POSITIVE")
+                                                );
+
+                                                if (aiResult?.success && suppressed.length > 0) {
+                                                    const updatedScan = { ...cleanTabData, aiSuppressedFindings: suppressed };
+                                                    let didPurge = false;
+                                                    const filterFn = (fList) => {
+                                                        if (!Array.isArray(fList)) return fList;
+                                                        return fList.filter(f => {
+                                                            const itemText = (f.details?.items || [])
+                                                                .map(it => `${it.sourceUrl || ""} ${it.location || ""} ${it.preview || ""} ${it.title || ""}`)
+                                                                .join(" ");
+                                                            const haystack = `${f.location || ""} ${f.preview || ""} ${f.reason || ""} ${itemText}`.toLowerCase();
+                                                            const matched = suppressed.some(s => {
+                                                                const sType = (s.finding_type || "").trim();
+                                                                const sTarget = (s.target || "").trim().toLowerCase();
+                                                                return (sType && sType === f.type) || (sTarget && haystack.includes(sTarget));
+                                                            });
+                                                            if (matched) didPurge = true;
+                                                            return !matched;
+                                                        });
+                                                    };
+
+                                                    updatedScan.webVulnerabilityFindings = filterFn(updatedScan.webVulnerabilityFindings);
+                                                    updatedScan.formFindings = filterFn(updatedScan.formFindings);
+                                                    updatedScan.urlFindings = filterFn(updatedScan.urlFindings);
+                                                    updatedScan.domFindings = filterFn(updatedScan.domFindings);
+                                                    updatedScan.scriptIframeFindings = filterFn(updatedScan.scriptIframeFindings);
+                                                    updatedScan.sensitiveDataFindings = filterFn(updatedScan.sensitiveDataFindings);
+
+                                                    if (didPurge && typeof calculateOverallRisk === "function") {
+                                                        const remaining = [
+                                                            ...(updatedScan.webVulnerabilityFindings || []),
+                                                            ...(updatedScan.urlFindings || []),
+                                                            ...(updatedScan.domFindings || []),
+                                                            ...(updatedScan.formFindings || []),
+                                                            ...(updatedScan.scriptIframeFindings || []),
+                                                            ...(updatedScan.sensitiveDataFindings || []),
+                                                            ...(updatedScan.promptInjectionFindings || [])
+                                                        ];
+                                                        const newRisk = calculateOverallRisk(remaining);
+                                                        updatedScan.risk = newRisk;
+                                                        updatedScan.overallRisk = calculateCombinedRisk(sanitizeRiskLevel(newRisk.level), extensionScan);
+                                                        await setStorage({
+                                                            lastScan: updatedScan,
+                                                            [`scan_${tabId}`]: updatedScan
+                                                        });
+                                                        updateActionBadge(tabId, newRisk.level, newRisk.reasons);
+                                                        chrome.tabs.sendMessage(tabId, {
+                                                            type: "UPDATE_RISK_ALERT",
+                                                            risk: newRisk
+                                                        }).catch(() => {});
+                                                    }
+                                                }
+                                            } catch (autoAiErr) {
+                                                console.warn("ThreatLens Auto-AI Triage skipped:", autoAiErr?.message || autoAiErr);
+                                            }
+                                        } else {
+                                            chrome.storage.local.remove([
+                                                `ai_analysis_${tabId}`,
+                                                "latest_ai_analysis"
+                                            ], () => {
+                                                chrome.storage.local.set({
+                                                    [`ai_fingerprint_${tabId}`]: currentFingerprint
+                                                });
                                             });
-                                        });
+                                        }
                                         aiRequestsInProgress.delete(tabId);
 
 
@@ -2134,15 +2204,13 @@ async function requestAIAnalysis(
             for (const model of models) {
                 try {
                     const directUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
-                    const systemPrompt = `You are ThreatLens Elite AI, an advanced red-team cybersecurity researcher, exploit chaining specialist, and defensive architect.
-Your objective is to provide ADVANCED, DEEP OFFENSIVE & DEFENSIVE INTELLIGENCE that goes far beyond basic static scanners:
-1. Multi-Stage Attack Chaining: Analyze how discovered route disclosures, input vectors, and weaknesses can be CHAINED together into a multi-stage adversary kill chain.
-2. Context-Aware Offensive Payloads & WAF Bypasses: Formulate realistic WAF/Filter bypass techniques and custom contextual exploit payloads tailored to the target URL, parameters, and technology stack.
-3. 30-Second Production Virtual Patch: Provide an instant virtual patch (WAF / Reverse Proxy rule in Nginx, Cloudflare, or Apache) to immediately neutralize the attack vector in production before code can be rewritten.
-4. Calculate the real-world Blast Radius (Business, data, and regulatory compliance loss like GDPR/DPDP).
-5. State clear developer AST fixes and plain-language impact for users.
-
-LANGUAGE REQUIREMENT: You MUST write ONLY in clear, engaging, professional English.
+                    const systemPrompt = `You are ThreatLens AI, an honest, skeptical Senior Application Security Engineer.
+Your #1 rule is ACCURACY — zero exaggeration and zero hallucination:
+1. EVIDENCE-FIRST: Judge strictly on concrete evidence present in the scan data. NEVER fabricate fake API payloads (like "promote_user" or "ADMIN_ACTION"), NEVER invent vulnerabilities, and NEVER assume server-side auth is missing just because a route string (like /admin-settings or /wp-admin/admin-ajax.php) appears in client-side code.
+2. FALSE-POSITIVE TRIAGE FIRST: Critically evaluate every finding. Standard SaaS/React/Next.js/Nuxt/WordPress patterns (e.g., frontend route names, minified postMessage listeners, CSP-mitigated inline scripts, third-party CDN/CAPTCHA/payment iframes, UI/metadata cookies without HttpOnly) must be marked "FALSE_POSITIVE" with action "SUPPRESS".
+3. PROPORTIONAL SEVERITY: If there are NO confirmed exploitable vulnerabilities, explicitly state "No confirmed exploitable vulnerability detected" and set offensive_matrix / kill_chain / virtual_patch fields to calm "N/A" guidance. NEVER recommend breaking rules like "deny all" on legitimate endpoints (e.g., admin-ajax.php).
+4. PRACTICAL VALUE: Focus recommendations on genuine, verifiable improvements visible in the scan data (e.g., missing HTTP security headers like HSTS/CSP/X-Frame-Options/X-Content-Type-Options/Permissions-Policy, exposed Server/X-Powered-By banners, confirmed leaked secrets, or overly broad extension permissions).
+5. Write clearly in plain, professional English.
 
 You MUST return ONLY valid JSON matching this exact structure:
 {

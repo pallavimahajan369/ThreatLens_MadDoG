@@ -135,6 +135,15 @@
                         <h3>Security Findings & Identified CVE / CWE</h3>
                         <div id="cveBadgePills" class="cve-pill-strip"></div>
                     </div>
+                    <!-- BOLD AI FALSE-POSITIVE SUMMARY NOTICE (Jump Link) -->
+                    <div id="aiFilteredNotice" class="ai-filtered-notice" style="display: none;" role="button" tabindex="0">
+                        <div class="ai-filtered-left">
+                            <span class="ai-filtered-icon">🛡️</span>
+                            <strong id="aiFilteredNoticeText">AI Suppressed 0 False Positive(s)</strong>
+                        </div>
+                        <span class="ai-filtered-link">View Details &darr;</span>
+                    </div>
+
                     <!-- DEDICATED IDENTIFIED CVE & THREAT INTELLIGENCE MATRIX -->
                     <div id="cveIntelligenceLedger" class="cve-ledger-container"></div>
 
@@ -259,6 +268,21 @@
             </div>
 
             <div id="aiAnalysisCard" class="ai-card" style="display: none;">
+                <!-- 0. AI AUTONOMOUS FALSE-POSITIVE TRIAGE (PROMINENT AT TOP) -->
+                <div id="aiTriageSection" class="ai-block triage-block" style="display: none;">
+                    <div class="block-header triage-header">
+                        <span class="block-icon">🛡️</span>
+                        <div class="triage-title-wrap">
+                            <h3>AI Verified False Positives (Ignored)</h3>
+                            <span id="aiTriageCountBadge" class="triage-count-badge">0 FALSE POSITIVES SUPPRESSED</span>
+                        </div>
+                    </div>
+                    <p class="triage-subtitle">Gemini AI reviewed the scanner alerts below and confirmed they are safe/normal patterns — automatically removed from your risk score.</p>
+                    <div id="aiTriageItemsList" class="triage-items-list">
+                        <!-- Populated with bold suppressed items and justifications -->
+                    </div>
+                </div>
+
                 <!-- 1. EXECUTIVE SUMMARY -->
                 <div class="ai-block">
                     <h3>Executive Threat Summary</h3>
@@ -341,21 +365,6 @@
                         <h3>Architectural & Business Logic Vulnerability Hypotheses</h3>
                     </div>
                     <p id="aiLogicHypothesesText" class="logic-text"></p>
-                </div>
-
-                <!-- 1F. AI AUTONOMOUS FALSE-POSITIVE TRIAGE CONSOLE -->
-                <div id="aiTriageSection" class="ai-block triage-block" style="display: none;">
-                    <div class="block-header triage-header">
-                        <span class="block-icon">🛡️</span>
-                        <div class="triage-title-wrap">
-                            <h3>AI Autonomous False-Positive Triage & Filter</h3>
-                            <span id="aiTriageCountBadge" class="triage-count-badge">0 FALSE POSITIVES SUPPRESSED</span>
-                        </div>
-                    </div>
-                    <p class="triage-subtitle">ThreatLens AI cross-examines flagged patterns against real-world application architectures to eliminate bogus alerts and alert fatigue.</p>
-                    <div id="aiTriageItemsList" class="triage-items-list">
-                        <!-- Populated with suppressed items and justifications -->
-                    </div>
                 </div>
 
                 <!-- 2. LAYMAN EXPLANATION & WHAT THIS MEANS FOR YOU -->

@@ -22,10 +22,13 @@ function isLegacyFalsePositiveFinding(f) {
         if (!hasDangerousSink && !hasTaint) return true;
     }
 
-    // 2. Benign institutional/educational administrative words & standard WordPress core endpoints
+    // 2. Passive client-side string leaks cannot prove missing server-side RBAC (CWE-284)
     if (type === "UNPROTECTED_ADMIN_ROUTE" || type === "EXPOSED_ADMIN_ROUTE_UNPROTECTED") {
-        const benignAdminWords = /admin(?:istrator)?-(?:schemes|policies|policy|office|contact|admission|admissions|staff|downloads|portal|guide|faq|about|rules|help|notice|circular|info|updates|events|academic|syllabus|fee|fees|hostel|library|placement|alumni|ajax|post|bar|assets|css|js|images|icons|fonts|styles|scripts|menu|widget|theme|header|footer|color)\b/i;
-        if (benignAdminWords.test(loc) || benignAdminWords.test(prev) || benignAdminWords.test(reason)) {
+        if (/leaked in client-side code|linked directly in page interface/i.test(reason)) {
+            return true;
+        }
+        const fileName = f.fileName || f.details?.fileName || f.details?.items?.[0]?.fileName || "";
+        if (fileName === "DOM / Script" || fileName === "DOM Link") {
             return true;
         }
     }
@@ -555,6 +558,16 @@ const triggerAiBtn = document.getElementById("triggerAiBtn");
 const aiPromptBanner = document.getElementById("aiPromptBanner");
 const scrollToSettingsBtn = document.getElementById("scrollToSettingsBtn");
 
+const aiFilteredNoticeBtn = document.getElementById("aiFilteredNotice");
+if (aiFilteredNoticeBtn) {
+    aiFilteredNoticeBtn.addEventListener("click", () => {
+        const triageEl = document.getElementById("aiTriageSection");
+        if (triageEl) {
+            triageEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+    });
+}
+
 function updateKeyStatusBadge(hasKey) {
     if (!aiKeyBadge) return;
     if (hasKey) {
@@ -709,6 +722,10 @@ if (scrollToSettingsBtn) {
 function showAiEmptyState(message) {
     const aiAnalysisCard = document.getElementById("aiAnalysisCard");
     const aiPromptBannerText = document.getElementById("aiPromptBannerText");
+    const aiFilteredNotice = document.getElementById("aiFilteredNotice");
+    if (aiFilteredNotice) {
+        aiFilteredNotice.style.display = "none";
+    }
     if (aiAnalysisCard) {
         aiAnalysisCard.style.display = "none";
     }
@@ -869,10 +886,18 @@ function renderAiAnalysis(aiData) {
     if (aiTriageSection) {
         const triageList = Array.isArray(analysis.false_positive_triage) ? analysis.false_positive_triage : [];
         const suppressed = triageList.filter(t => t.action === "SUPPRESS" || t.verdict === "FALSE_POSITIVE");
+        const aiFilteredNotice = document.getElementById("aiFilteredNotice");
+        const aiFilteredNoticeText = document.getElementById("aiFilteredNoticeText");
+
         if (suppressed.length > 0) {
             aiTriageSection.style.display = "block";
             if (aiTriageCountBadge) {
                 aiTriageCountBadge.textContent = suppressed.length + " FALSE POSITIVE" + (suppressed.length > 1 ? "S" : "") + " SUPPRESSED";
+            }
+            if (aiFilteredNotice && aiFilteredNoticeText) {
+                const names = suppressed.map(s => s.target || s.finding_type || "Pattern").slice(0, 2).join(", ");
+                aiFilteredNoticeText.textContent = `Gemini AI Filtered ${suppressed.length} False Positive${suppressed.length > 1 ? "s" : ""}: ${names}${suppressed.length > 2 ? " +" + (suppressed.length - 2) : ""}`;
+                aiFilteredNotice.style.display = "flex";
             }
             if (aiTriageItemsList) {
                 aiTriageItemsList.replaceChildren();
@@ -965,6 +990,7 @@ function renderAiAnalysis(aiData) {
             }
         } else {
             aiTriageSection.style.display = "none";
+            if (aiFilteredNotice) aiFilteredNotice.style.display = "none";
         }
     }
 
